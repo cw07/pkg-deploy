@@ -67,6 +67,20 @@ def _setup_kwargs(tree: ast.Module) -> dict:
     raise AssertionError("no setup() call in generated setup.py")
 
 
+def test_cython_matches_build_requirements_by_normalized_name(tmp_path):
+    config = _config(tmp_path)
+    config.use_minifier = True
+    config.pyproject_path.write_text(
+        PYPROJECT + '[build-system]\nrequires = ["setuptools-scm", "cython>=3.2", "python_minifier==3.0"]\n'
+    )
+    doc = load_config(config.pyproject_path)
+    CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
+
+    assert load_config(config.pyproject_path)["build-system"]["requires"] == [
+        "setuptools-scm", "cython>=3.2", "python_minifier==3.0", "setuptools",
+    ]
+
+
 def test_dependencies_become_install_requires(tmp_path):
     _, tree = _generate(tmp_path)
     assert _setup_kwargs(tree)["install_requires"] == ["sqlalchemy", "asyncpg"]

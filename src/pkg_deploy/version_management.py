@@ -85,7 +85,8 @@ class VersionManager:
             save_config(self.toml_config, self.pyproject_path)
         self.update_bumpversion_files(current_version, new_version, dry_run)
 
-        logger.info(f"Version bumped from {current_version} to {new_version}")
+        if not dry_run:
+            logger.info(f"Version bumped from {current_version} to {new_version}")
         return new_version
 
     def update_bumpversion_files(self, current_version: str, new_version: str, dry_run: bool = False) -> None:

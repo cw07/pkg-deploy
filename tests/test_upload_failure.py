@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import tomllib
 from unittest.mock import patch
@@ -56,6 +57,48 @@ def test_unconfirmed_upload_preserves_release(project, tmp_path, caplog, outcome
         assert name in caplog.text
     assert "demo 1.0.1" in caplog.text
     assert "Check the remote repository" in caplog.text
+
+
+@pytest.mark.parametrize("directory", ["dist", "build"])
+def test_locked_directory_stops_before_bump(project, tmp_path, caplog, directory):
+    deploy = PackageDeploy(project)
+    path = tmp_path / directory
+    path.mkdir()
+    (path / "stale").touch()
+    with (
+        patch("pkg_deploy.deploy.shutil.rmtree", side_effect=PermissionError("locked")),
+        patch.object(deploy.version_manager, "bump_version") as bump,
+        patch.object(StandardBuildStrategy, "build") as build,
+        patch.object(deploy, "git_roll_back") as rollback,
+    ):
+        assert not deploy.deploy()
+    assert str(path) in caplog.text and "locked" in caplog.text
+    bump.assert_not_called()
+    build.assert_not_called()
+    rollback.assert_not_called()
+
+
+def test_cleanup_warning_does_not_interrupt_published_release(project, tmp_path, caplog):
+    deploy = PackageDeploy(project)
+    rmtree = shutil.rmtree
+
+    def clean(path):
+        if path == tmp_path / "build":
+            raise PermissionError("locked")
+        rmtree(path)
+
+    with (
+        patch.object(StandardBuildStrategy, "build", side_effect=build_wheels),
+        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)),
+        patch("pkg_deploy.deploy.shutil.rmtree", side_effect=clean),
+        patch.object(deploy, "git_push") as push,
+        patch.object(deploy, "git_roll_back") as rollback,
+    ):
+        assert deploy.deploy()
+    assert "locked" in caplog.text
+    assert not (tmp_path / "dist").exists()
+    push.assert_called_once()
+    rollback.assert_not_called()
 
 
 def test_cleanup_error_after_upload_failure_does_not_roll_back(project):

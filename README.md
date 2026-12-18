@@ -122,11 +122,14 @@ its own) and use `filename = "your_package/__init__.py"` in the bumpversion entr
 
 `pkg-deploy` automatically resolves the package directory using the following priority:
 
-1. **Explicit --package-dir**: If specified via command line, this path is used directly
+1. **Explicit --package-dir**: Relative paths are resolved from `--project-dir`; absolute paths are used as given.
 2. **pyproject.toml Configuration**: Automatically parsed from setuptools configuration:
    - `tool.setuptools.packages.find.where` - source directory location
    - `tool.setuptools.package-dir` - package directory mapping
 3. **Default Fallback**: Uses `project_dir/package_name` based on the project name
+
+An explicit list such as `packages = ["demo", "demo.sub"]` names packages, not directories.
+In that case, `pkg-deploy` uses `package-dir` or the default fallback to locate the sources.
 
 Example configurations in `pyproject.toml`:
 
@@ -163,6 +166,9 @@ With `--cython` (`-c`), every package directory on the path to a `.py` file must
 > **⚠️ Important**: When package directory is configured in multiple places within `pyproject.toml` (such as both `tool.setuptools.packages.find.where` and `tool.setuptools.package-dir`), all configurations must point to the same directory. If they differ, `pkg-deploy` will raise a `ValueError` with the message "Package directory from toml are not the same".
 
 ### .pypirc Configuration
+
+Specify exactly one of `-rn` (`--repository-name`) or `-ru` (`--repository-url`), even for
+`--dry-run`. Passing both or neither is an error.
 
 `--repository-name` looks the index up in a `.pypirc` file in your home directory. It is only
 needed for that: `--repository-url` never reads it (credentials are taken from `--username` /
@@ -240,8 +246,9 @@ pkg-deploy --repository-name pypi --version-type patch --cython --minify
 
 #### How `setup.py` is handled
 
-A Cython build needs a `setup.py`. `pkg-deploy` decides what to do based on what it finds in
-the project directory:
+A Cython build needs a `setup.py`. With `--minify` (`-m`), an existing `setup.py` stops
+the release before the version bump because minification requires the generated script.
+Without `--minify`, the following rules apply:
 
 | Situation | Behaviour |
 |---|---|
@@ -355,10 +362,10 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--version-type, -vt`: Version bump type: patch, minor, major, alpha, beta, or rc
 - `--new-version, -v`: Specify exact version number (overrides version-type). Must match `MAJOR.MINOR.PATCH` with an optional `aN` / `bN` / `rcN` suffix — `1.2`, `1.2.3.post1` and `1.2.3dev1` are rejected
 - `--cython, -c`: Enable Cython compilation for performance
-- `--minify, -m`: Minify the code before compilation to reduce its size. Must be used together with `--cython`
+- `--minify, -m`: Minify the code before compilation. Requires `--cython` and no existing `setup.py`.
 - `--cibuildwheel, -cbw [X.Y ...]`: Build for the specified CPython versions, or use the existing cibuildwheel configuration (requires Docker on Linux)
 - `--repository-name, -rn`: Section name in `~/.pypirc` to take the URL and credentials from. For `pypi`, the URL defaults to `https://upload.pypi.org/legacy/` if omitted, and the token is prompted for if not stored. The selected URL takes precedence over `TWINE_REPOSITORY_URL`.
-- `--repository-url, -ru`: Repository upload URL (prompts for username/password if not in .pypirc)
+- `--repository-url, -ru`: Direct upload URL instead of `-rn`. Bypasses `.pypirc` and prompts for missing credentials on real uploads.
 - `--username, -u`: Authentication username (optional if configured in .pypirc)
 - `--password, -p`: Authentication password/token (optional if configured in .pypirc)
 - `--discard-version-bump`: Only applies to real uploads. Revert the version bump after a successful upload, without committing, tagging or pushing. Use `--new-version` on the next release to avoid reusing the published version.
@@ -366,6 +373,10 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--dry-run`: Build the wheel and preview the upload without reading `.pypirc` or prompting for credentials. Git status is checked by default, but no version bump, upload or Git changes occur, even on failure. `--discard-version-bump` is ignored. Build cleanup still runs; use `--keep-dist` to inspect the wheel.
 - `--keep-dist`: Leave `dist/` in place after the run instead of deleting it, so the built wheel can be inspected or reused (e.g. attached to a release). `dist/` is always emptied before the next build, so a kept wheel is never uploaded twice. If your `.gitignore` does not cover `dist/`, the next run's clean-tree check will point at it
 - `--verbose, -V`: Debug logging, including the full output of the build tool (which packages the isolated build environment installed, which modules were cythonized, compiler warnings)
+
+Before bumping the version, `pkg-deploy` clears old `dist/` and `build/` directories.
+If either cannot be removed, deployment stops. Cleanup failures after the build are
+reported as warnings and do not change the upload result.
 
 ## Environment Support
 

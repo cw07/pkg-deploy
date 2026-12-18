@@ -1,4 +1,3 @@
-import os
 import sys
 import shutil
 import zipfile
@@ -56,7 +55,7 @@ def parse_args(args):
         "--package-dir",
         type=Path,
         default=None,
-        help="Directory that holds the package sources, e.g. src. Default: resolved from "
+        help="Package source directory, e.g. src. Relative paths use --project-dir. Default: resolved from "
              "tool.setuptools.packages.find.where / tool.setuptools.package-dir in "
              "pyproject.toml, falling back to <project-dir>/<package-name>"
     )
@@ -94,18 +93,18 @@ def parse_args(args):
         "--minify", "-m",
         dest="minify",
         action="store_true",
-        help="Minify the code before compilation to reduce its size. Must be used together "
-             "with --cython."
+        help="Minify the code before compilation. Requires --cython and no existing setup.py."
     )
 
-    parser.add_argument(
+    repository = parser.add_mutually_exclusive_group(required=True)
+    repository.add_argument(
         "--repository-name", "-rn",
         help="Repository name (.pypirc)"
     )
 
-    parser.add_argument(
+    repository.add_argument(
         "--repository-url", "-ru",
-        help="Upload URL of the index; used when --repository-name is not in ~/.pypirc"
+        help="Upload URL of the index; bypasses ~/.pypirc"
     )
 
     parser.add_argument(
@@ -158,7 +157,7 @@ def parse_args(args):
     args = parser.parse_args(args)
     args.project_dir = args.project_dir.resolve()
     if not args.repository_url and not args.repository_name:
-        parser.error("Either --repository-url or --repository-name must be provided.")
+        parser.error("Repository name or URL must not be empty.")
     # --minify lives inside the generated Cython setup.py; the standard build has no hook for it.
     if args.minify and not args.cython:
         parser.error("--minify/-m only applies to Cython builds. Add --cython/-c, or drop --minify.")
@@ -175,6 +174,13 @@ class PackageDeploy:
 
         if self.args.verbose:
             logging.getLogger().setLevel(logging.DEBUG)
+
+        setup_path = self.args.project_dir / "setup.py"
+        self.setup_file_exist = setup_path.exists()
+        if self.args.minify and self.setup_file_exist:
+            logger.error("--minify/-m requires a generated setup.py, but %s already exists. "
+                         "Drop -m or move the existing setup.py out of the project.", setup_path)
+            raise SystemExit(1)
 
         self.check_require_package(self.args.cython)
 
@@ -209,7 +215,6 @@ class PackageDeploy:
             dry_run=self.args.dry_run,
             keep_dist=self.args.keep_dist,
         )
-        self.setup_file_exist = (self.config.project_dir / "setup.py").exists()
 
     def deploy(self):
         logger.info("=== Deployment Configuration ===")
@@ -231,6 +236,17 @@ class PackageDeploy:
         if not BuildStrategy.check_cibuildwheel_versions(self.config):
             return False
 
+        # Stale wheels or build/lib modules can end up in the next release.
+        for leftover in ("dist", "build"):
+            path = self.config.project_dir / leftover
+            try:
+                if path.exists():
+                    shutil.rmtree(path)
+                    logger.info("Removed leftover %s before building", path)
+            except OSError as exc:
+                logger.error("Cannot clean %s before building: %s", path, exc)
+                return False
+
         # None: no upload attempted. False: Twine may have published some files.
         uploaded = None
         try:
@@ -249,14 +265,6 @@ class PackageDeploy:
             else:
                 build_strategy = StandardBuildStrategy()
 
-            # Stale dist/ can include wheels from a previous build of the same version.
-            # Stale build/lib is packaged as-is by setuptools, so modules
-            # deleted since the last run would reappear in the wheel.
-            for leftover in ('dist', 'build'):
-                path = self.config.project_dir / leftover
-                if path.is_dir() and self._has_entries(path):
-                    logger.info(f"Removed leftover {leftover}/ from an earlier run before building")
-                shutil.rmtree(path, ignore_errors=True)
             try:
                 built = build_strategy.build(self.config, self.version_manager.toml_config)
                 if built:
@@ -374,16 +382,11 @@ class PackageDeploy:
                     password=password,
                     url=url
                 )
-        elif not self.args.repository_url:
+        else:
             raise ValueError(
                 f"Repository '{self.args.repository_name}' not found in .pypirc. "
-                f"Please provide --repository-url or add required info in .pypirc"
+                "Add it to .pypirc or use --repository-url instead of --repository-name."
             )
-        else:
-            url = self.args.repository_url
-            username, password = get_credentials(username=self.args.username,
-                                                 password=self.args.password,
-                                                 url=url)
         return url, username, password
 
     @staticmethod
@@ -407,32 +410,20 @@ class PackageDeploy:
     def resolve_package_dir(self, toml_config: TOMLDocument) -> Path:
         package_dir = self.args.project_dir / toml_config["project"]["name"].replace("-", "_")
         if self.args.package_dir is not None:
-            package_dir = self.args.package_dir
+            package_dir = self.args.project_dir / self.args.package_dir
         else:
             pkg_dir_candidates = []
-
-            # Safely extract 'packages.find.where'
-            where = (
-                toml_config
-                .get("tool", {})
-                .get("setuptools", {})
-                .get("packages", {})
-                .get("find", {})
-                .get("where")
-            )
+            setuptools = toml_config.get("tool", {}).get("setuptools", {})
+            packages = setuptools.get("packages", {})
+            where = packages.get("find", {}).get("where") if isinstance(packages, dict) else None
             if where and isinstance(where, list):
                 pkg_dir_candidates.append(where[0])
             elif where is not None:
                 logger.warning("'tool.setuptools.packages.find.where' is not a list; skipping.")
 
             # Safely extract first value from 'package-dir' dict
-            package_dir_map = (
-                toml_config
-                .get("tool", {})
-                .get("setuptools", {})
-                .get("package-dir")
-            )
-            if package_dir_map and isinstance(package_dir_map, dict) and package_dir_map:
+            package_dir_map = setuptools.get("package-dir")
+            if isinstance(package_dir_map, dict) and package_dir_map:
                 first_value = next(iter(package_dir_map.values()))
                 if isinstance(first_value, str):
                     pkg_dir_candidates.append(first_value)
@@ -521,12 +512,6 @@ class PackageDeploy:
             )
         logger.info(f"Wheel source-leak check passed for: {[w.name for w in wheels]}")
 
-    @staticmethod
-    def _has_entries(path: Path) -> bool:
-        # os.scandir stops at the first entry; Path.iterdir() reads the whole listing first.
-        with os.scandir(path) as it:
-            return next(it, None) is not None
-
     def cleanup_build_files(self, preserve_dist: bool = False):
         logger.info('Cleaning build files after deployment')
         project_dir = Path(self.config.project_dir)
@@ -534,16 +519,25 @@ class PackageDeploy:
         egg_root = project_dir / self.config.source_root
         # Cython intermediates are generated under build/cython. Never recursively
         # remove *.c from the package tree because projects may own those sources.
+        directories = [project_dir / 'build']
         if self.config.keep_dist or preserve_dist:
             logger.info(f"Keeping {project_dir / 'dist'}")
         else:
-            shutil.rmtree(project_dir / 'dist', ignore_errors=True)
-        shutil.rmtree(project_dir / 'build', ignore_errors=True)
-        shutil.rmtree(egg_root / f'{self.config.package_name}.egg-info', ignore_errors=True)
-        egg_info_name = self.config.package_name.replace("-", "_")
-        shutil.rmtree(egg_root / f'{egg_info_name}.egg-info', ignore_errors=True)
+            directories.append(project_dir / 'dist')
+        for name in {self.config.package_name, self.config.package_name.replace("-", "_")}:
+            directories.append(egg_root / f'{name}.egg-info')
+        for path in directories:
+            try:
+                if path.exists():
+                    shutil.rmtree(path)
+            except OSError as exc:
+                logger.warning("Could not clean %s: %s", path, exc)
         if not self.setup_file_exist:
-            (project_dir / "setup.py").unlink(missing_ok=True)
+            setup_path = project_dir / "setup.py"
+            try:
+                setup_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not remove %s: %s", setup_path, exc)
 
     def check_git_status(self):
         logger.info("Checking git status, --porcelain to make sure git repo is clean")

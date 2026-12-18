@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import List, Optional
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from tomlkit.toml_document import TOMLDocument
 
 from .utils import save_config
@@ -201,9 +203,10 @@ class CythonBuildStrategy(BuildStrategy):
             if config.use_minifier:
                 cython_deps.append('python-minifier')
             requires = new_config['build-system']['requires']
+            existing = {canonicalize_name(Requirement(req).name) for req in requires}
             for dep in cython_deps:
-                if not any(req.startswith(dep) for req in requires):
-                    new_config['build-system']['requires'].append(dep)
+                if canonicalize_name(dep) not in existing:
+                    requires.append(dep)
 
             if 'build-backend' not in new_config['build-system'] or new_config['build-system'][
                 'build-backend'] != 'setuptools.build_meta':

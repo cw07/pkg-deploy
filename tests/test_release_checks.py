@@ -23,6 +23,53 @@ def project(tmp_path, monkeypatch):
                               "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy"])
 
 
+@pytest.mark.parametrize("source_dir", ["", "src"])
+def test_explicit_package_list_resolves_directory(tmp_path, source_dir):
+    root = tmp_path / source_dir
+    (root / "demo").mkdir(parents=True)
+    (root / "demo/__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        "[tool.setuptools]\npackages = ['demo']\n"
+        + ('package-dir = {"" = "src"}\n' if source_dir else "")
+    )
+    with patch.object(PackageDeploy, "check_require_package"):
+        deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"])
+    assert deploy.config.package_dir == (root if source_dir else root / "demo")
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_package_dir_from_parent_directory(project, absolute):
+    root = project.config.project_dir
+    src = root / "src"
+    src.mkdir()
+    with patch.object(PackageDeploy, "check_require_package"):
+        deploy = PackageDeploy(["--project-dir", root.name, "--package-dir", str(src) if absolute else "src",
+                                "-rn", "pypi", "--dry-run"])
+    assert deploy.config.package_dir == src
+
+
+@pytest.mark.parametrize("content", ["from Cython.Build import cythonize", "from setuptools import setup"])
+def test_minify_rejects_existing_setup_before_release(project, caplog, content):
+    root = project.config.project_dir
+    setup = root / "setup.py"
+    setup.write_text(content)
+    args = ["--project-dir", str(root), "-rn", "pypi", "-c"]
+    with (
+        patch.object(PackageDeploy, "check_require_package"),
+        patch.object(PackageDeploy, "get_twine_upload_info") as credentials,
+        patch("pkg_deploy.deploy.VersionManager.bump_version") as bump,
+    ):
+        PackageDeploy([*args, "--dry-run"])
+        with pytest.raises(SystemExit) as error:
+            main([*args, "-m"])
+    assert error.value.code == 1
+    assert "--minify" in caplog.text and "setup.py" in caplog.text
+    credentials.assert_not_called()
+    bump.assert_not_called()
+    assert setup.read_text() == content
+
+
 @pytest.mark.parametrize("missing", ["demo", "demo/sub", "demo/sub/leaf"])
 def test_cython_requires_package_inits_before_release(tmp_path, caplog, missing):
     src = tmp_path / "src"

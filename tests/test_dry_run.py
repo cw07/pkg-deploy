@@ -3,8 +3,19 @@ from unittest.mock import patch
 import pytest
 
 from pkg_deploy.build import StandardBuildStrategy
-from pkg_deploy.deploy import PackageDeploy
+from pkg_deploy.deploy import PackageDeploy, parse_args
 from pkg_deploy.upload import TwineUpload
+
+
+@pytest.mark.parametrize("args", [
+    [],
+    ["-rn", "pypi", "-ru", "https://example.invalid/"],
+    ["--repository-url", "https://example.invalid/", "--repository-name", "private", "--dry-run"],
+])
+def test_requires_exactly_one_repository(args):
+    with pytest.raises(SystemExit) as error:
+        parse_args(args)
+    assert error.value.code == 2
 
 
 @pytest.fixture
@@ -17,7 +28,9 @@ def project(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("repo", [["-rn", "pypi"], ["-rn", "private"], ["-ru", "https://example.invalid/"]])
 @pytest.mark.parametrize("discard", [[], ["--discard-version-bump"]])
-def test_dry_run_skips_credentials_and_git(project, repo, discard, tmp_path):
+def test_dry_run_skips_credentials_and_git(project, repo, discard, tmp_path, caplog):
+    caplog.set_level("INFO")
+
     def build(config, toml):
         dist = config.project_dir / "dist"
         dist.mkdir()
@@ -36,6 +49,8 @@ def test_dry_run_skips_credentials_and_git(project, repo, discard, tmp_path):
             run.assert_not_called()
             git.assert_not_called()
         rollback.assert_not_called()
+    assert "DRY RUN: Would bump version to: 1.0.1" in caplog.messages
+    assert "Version bumped from" not in caplog.text
     assert pyproject.read_bytes() == original
     assert not (tmp_path / "dist").exists()
 
