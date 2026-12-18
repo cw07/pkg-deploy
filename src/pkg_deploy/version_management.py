@@ -1,8 +1,8 @@
 import logging
 from pathlib import Path
-from typing import Optional, cast
-from tomlkit import TOMLDocument
 from tomlkit.items import Table
+from tomlkit import TOMLDocument
+from typing import Optional, cast
 
 from .utils import parse_prerelease, load_config, save_config
 

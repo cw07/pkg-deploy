@@ -5,8 +5,8 @@ import getpass
 import argparse
 import configparser
 from pathlib import Path
-from typing import NotRequired, Optional, TypedDict
 from tomlkit.toml_document import TOMLDocument
+from typing import NotRequired, Optional, TypedDict
 
 
 logger = logging.getLogger(__name__)
