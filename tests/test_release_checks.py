@@ -122,6 +122,56 @@ def test_flat_cython_only_builds_project_package(project, explicit_root):
     assert files == ["demo_pkg/sub/module.py"]
 
 
+@pytest.mark.parametrize("cython", [False, True])
+@pytest.mark.parametrize("settings, expected", [
+    ("packages = ['other']", ["other"]),
+    ("packages.find.include = ['other', 'other.*']\npackages.find.exclude = ['other.skip']",
+     ["other", "other.sub"]),
+])
+def test_flat_explicit_packages_override_project_name(tmp_path, cython, settings, expected):
+    for name in ("other", "other/sub", "tests"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").touch()
+        (tmp_path / name / "module.py").touch()
+    for name in ("other/skip", "scripts"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "ignored.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo-pkg'\nversion = '1.0.0'\n"
+        f"[tool.setuptools]\n{settings}\n"
+    )
+    args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
+    with patch.object(PackageDeploy, "check_require_package"):
+        config, doc = PackageDeploy([*args, "-c"] if cython else args).load_project(tmp_path)
+    assert config.packages == expected
+    if cython:
+        CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
+        assert doc["tool"]["setuptools"]["packages"] == expected
+        files = CythonBuildStrategy.create_setup_py_for_cython(config, doc)
+        assert files == [name.replace(".", "/") + "/module.py" for name in expected]
+
+
+@pytest.mark.parametrize("settings", ["packages = []", "packages.find.include = ['missing']"])
+def test_flat_explicit_selection_never_falls_back_to_project_name(project, settings):
+    root = project.args.project_dir
+    path = root / "pyproject.toml"
+    path.write_text(path.read_text() + f"[tool.setuptools]\n{settings}\n")
+    with pytest.raises(ValueError, match="No Python packages found"):
+        project.load_project(root)
+
+
+def test_flat_explicit_cython_checks_selected_package_parents(project, caplog):
+    root = project.args.project_dir
+    (root / "other/sub").mkdir(parents=True)
+    (root / "other/sub/__init__.py").touch()
+    path = root / "pyproject.toml"
+    path.write_text(path.read_text() + "[tool.setuptools]\npackages = ['other.sub']\n")
+    project.args.cython = True
+    with pytest.raises(SystemExit):
+        project.load_project(root)
+    assert str(root / "other/__init__.py") in caplog.text
+
+
 @pytest.mark.parametrize("content", ["from Cython.Build import cythonize", "from setuptools import setup"])
 def test_minify_rejects_existing_setup_before_release(project, caplog, content):
     root = project.args.project_dir

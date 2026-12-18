@@ -5,6 +5,7 @@ import zipfile
 import logging
 import argparse
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from setuptools import find_namespace_packages, find_packages
@@ -173,37 +174,43 @@ class PackageDeploy:
         package_name = toml_config["project"]["name"]
         source_root = resolve_source_root(project_dir, toml_config)
         root = project_dir / source_root
-        scan_dir = root
-        if source_root == ".":
+        settings = toml_config.get("tool", {}).get("setuptools", {}).get("packages", {})
+        find = settings.get("find", {}) if isinstance(settings, dict) else {}
+        include = settings if isinstance(settings, list) else find.get("include")
+        explicit_flat = source_root == "." and include is not None
+        if source_root == "." and include is None:
             scan_dir = project_dir / package_name.replace("-", "_")
             if scan_dir.parent != project_dir or not scan_dir.is_dir():
                 raise FileNotFoundError(
                     f"Project '{package_name}' uses the default source root '.'. "
                     f"Expected flat package '{scan_dir.name}/' next to pyproject.toml, but it is missing in HEAD. "
+                    "For a different package name, set tool.setuptools.packages or packages.find.include. "
                     'For a src layout, set where = ["src"] under [tool.setuptools.packages.find] '
                     "and commit the change."
                 )
-        if self.args.cython:
-            self.check_cython_packages(scan_dir, root)
+            include = [scan_dir.name, f"{scan_dir.name}.*"]
 
-        settings = toml_config.get("tool", {}).get("setuptools", {}).get("packages", {})
-        find = settings.get("find", {}) if isinstance(settings, dict) else {}
-        namespaces = not self.args.cython and find.get("namespaces", True)
+        # Keep missing __init__.py visible to the Cython check for explicitly selected packages.
+        namespaces = explicit_flat if self.args.cython else find.get("namespaces", True)
         finder = find_namespace_packages if namespaces else find_packages
         packages = finder(
             where=str(root),
-            include=settings if isinstance(settings, list) else find.get("include", ["*"]),
+            include=include if include is not None else ["*"],
             exclude=find.get("exclude", []),
         )
-        if source_root == ".":
-            packages = [name for name in packages if name.split(".")[0] == scan_dir.name]
         # Namespace discovery also returns empty and data-only directories.
         if namespaces:
             packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
+        if self.args.cython:
+            if explicit_flat:
+                sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
+            else:
+                sources = (scan_dir if source_root == "." else root).rglob("*.py")
+            self.check_cython_packages(sources, root)
         if not packages:
             raise ValueError(
                 f"No Python packages found under source root '{source_root}' in HEAD for '{package_name}'. "
-                "Check packages.find.where and package-dir in pyproject.toml, "
+                "Check packages, packages.find.include/exclude and the source root in pyproject.toml, "
                 "and commit the package files to Git."
             )
 
@@ -395,10 +402,10 @@ class PackageDeploy:
             raise ValueError("Missing required packages")
 
     @staticmethod
-    def check_cython_packages(scan_dir: Path, source_root: Path):
+    def check_cython_packages(sources: Iterable[Path], source_root: Path):
         # The source root itself is not part of the module name.
         checked = {source_root}
-        for source in scan_dir.rglob("*.py"):
+        for source in sources:
             directory = source.parent
             while directory not in checked:
                 init = directory / "__init__.py"
