@@ -69,13 +69,38 @@ class BuildStrategy(ABC):
     @staticmethod
     def build_cmd(config: DeployConfig):
         if config.use_cibuildwheel:
-            cmd = ['cibuildwheel', '--output-dir', 'dist']
+            cmd = [sys.executable, "-m", "cibuildwheel", "--output-dir", "dist"]
         elif config.is_uv_venv:
             ensure_uv_installed()
             cmd = ["uv", "build", "--wheel"]
         else:
             cmd = [sys.executable, "-m", "build", "--wheel"]
         return cmd
+
+    @classmethod
+    def check_cibuildwheel_versions(cls, config: DeployConfig) -> bool:
+        if not config.cibuildwheel_versions:
+            return True
+
+        result = subprocess.run(
+            [*cls.build_cmd(config), "--print-build-identifiers"],
+            cwd=config.project_dir, env=cls.build_env(config),
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        if result.returncode != 0:
+            logger.error("Cannot check cibuildwheel targets: %s", result.stderr.strip() or result.stdout.strip())
+            return False
+
+        # cibuildwheel can return success even when only some (or no) versions match.
+        targets = {identifier.partition("-")[0] for identifier in result.stdout.split()}
+        missing = [
+            version for version in config.cibuildwheel_versions
+            if f"cp{version.replace('.', '')}" not in targets
+        ]
+        if missing:
+            logger.error("No cibuildwheel build target for Python %s. Deployment aborted.", ", ".join(missing))
+            return False
+        return True
 
     @abstractmethod
     def build(self, config: DeployConfig, toml_config: TOMLDocument) -> bool:
@@ -279,20 +304,20 @@ class CythonBuildStrategy(BuildStrategy):
             minify_lines = [
                 "from python_minifier import minify",
                 "_backups = {}",
-                "for _f in py_files:",
-                "    with open(_f, 'r', encoding='utf-8') as _fh:",
-                "        _src = _fh.read()",
-                "    _backups[_f] = _src",
-                "    with open(_f, 'w', encoding='utf-8') as _fh:",
-                "        _fh.write(minify(",
-                "            _src,",
-                "            filename=_f,",
-                "            remove_literal_statements=True,",
-                "            remove_annotations=False,",
-                "            rename_locals=True,",
-                "            rename_globals=False,",
-                "        ))",
                 "try:",
+                "    for _f in py_files:",
+                "        with open(_f, 'r', encoding='utf-8', newline='') as _fh:",
+                "            _src = _fh.read()",
+                "        _backups[_f] = _src",
+                "        with open(_f, 'w', encoding='utf-8') as _fh:",
+                "            _fh.write(minify(",
+                "                _src,",
+                "                filename=_f,",
+                "                remove_literal_statements=True,",
+                "                remove_annotations=False,",
+                "                rename_locals=True,",
+                "                rename_globals=False,",
+                "            ))",
                 "    ext_modules = cythonize(",
                 "        py_files,",
                 "        build_dir='build/cython',",
@@ -314,7 +339,7 @@ class CythonBuildStrategy(BuildStrategy):
                 "    )",
                 "finally:",
                 "    for _f, _src in _backups.items():",
-                "        with open(_f, 'w', encoding='utf-8') as _fh:",
+                "        with open(_f, 'w', encoding='utf-8', newline='') as _fh:",
                 "            _fh.write(_src)",
             ]
             setup_requires_literal = '["cython>=3.2", "python-minifier"]'

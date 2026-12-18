@@ -9,8 +9,8 @@ from pathlib import Path
 from tomlkit import TOMLDocument
 
 from .upload import Upload, TwineUpload
-from .version_managment import VersionManager
-from .build import DeployConfig, CythonBuildStrategy, StandardBuildStrategy, resolve_source_root
+from .version_management import VersionManager
+from .build import BuildStrategy, DeployConfig, CythonBuildStrategy, StandardBuildStrategy, resolve_source_root
 from .utils import (
     get_pypirc_info, get_credentials, is_uv_venv, load_config, validate_python_version_arg, validate_version_arg,
 )
@@ -124,7 +124,8 @@ def parse_args(args):
         help="Leave the repository untouched: no bump commit, no tag, no push, and the version "
              "bump written to pyproject.toml is reverted after a successful upload. The published "
              "version therefore is not recorded anywhere in the repo, so the next deploy resolves "
-             "to that same version again - pass --new-version to avoid the upload clashing."
+             "to that same version again - pass --new-version to avoid the upload clashing. "
+             "Ignored during --dry-run."
     )
 
     parser.add_argument(
@@ -136,8 +137,8 @@ def parse_args(args):
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Build the wheel and log what would be uploaded, but do not publish, bump the "
-             "version, or touch git. dist/ and build/ are still created and cleaned up "
+        help="Build the wheel and preview the upload without reading upload credentials, "
+             "publishing, bumping the version, or changing Git. dist/ and build/ are still cleaned up "
              "(add --keep-dist to inspect the wheel)"
     )
 
@@ -180,7 +181,10 @@ class PackageDeploy:
         package_dir = self.resolve_package_dir(toml_config)
         source_root = resolve_source_root(self.args.project_dir, package_dir)
 
-        url, username, password = self.get_twine_upload_info()
+        if self.args.dry_run:
+            url, username, password = self.args.repository_url, None, None
+        else:
+            url, username, password = self.get_twine_upload_info()
 
         self.version_manager = VersionManager(pyproject_path, toml_config)
         self.config = DeployConfig(
@@ -221,9 +225,12 @@ class PackageDeploy:
 
         if not self.args.skip_git_status_check:
             self.check_git_status()
-            
-        built = False
-        uploaded = False
+
+        if not BuildStrategy.check_cibuildwheel_versions(self.config):
+            return False
+
+        # None: no upload attempted. False: Twine may have published some files.
+        uploaded = None
         try:
             new_version = self.version_manager.bump_version(
                 version_type=self.config.version_type,
@@ -256,21 +263,28 @@ class PackageDeploy:
                         self.check_wheel_no_source_leak(dist_dir)
                     upload_strategy = self.get_upload_strategy(self.config)
                     uploaded = upload_strategy.upload(self.config, dist_dir)
+                    if uploaded is False and not self.config.dry_run:
+                        target = self.config.repository_name or self.config.repository_url
+                        logger.error(
+                            f"Upload incomplete: {self.config.package_name} {new_version} may be partially "
+                            f"published to {target}. Version bump and wheels in {dist_dir} retained. "
+                            "No Git commit, tag or push. Check the remote repository and upload only "
+                            "missing wheels from dist/. Do not rerun deploy: it clears dist/."
+                        )
+                        return False
             finally:
-                self.cleanup_build_files()
+                self.cleanup_build_files(preserve_dist=uploaded is False and not self.config.dry_run)
 
-            # Nothing was published: safe to undo the version bump and start over.
             if not uploaded:
-                self.git_roll_back(self.config.project_dir, self.version_manager.touched_files)
+                if not self.config.dry_run:
+                    self.git_roll_back(self.config.project_dir, self.version_manager.touched_files)
                 logger.error("Deploy failed: build failed" if not built else "Deploy failed: upload failed")
                 return False
 
-            # Past this point the package is on the index. Re-running deploy would bump
-            # and publish a second version, so the working tree is only ever restored
-            # below when the caller explicitly asked for it.
-            logger.info(f"Deploy succeeded: {self.config.package_name} {new_version} uploaded")
+            if not self.config.dry_run:
+                logger.info(f"Deploy succeeded: {self.config.package_name} {new_version} uploaded")
 
-            if self.args.discard_version_bump:
+            if self.args.discard_version_bump and not self.config.dry_run:
                 # Requested behaviour: leave no trace of the release in the repository -
                 # no bump commit, no tag, and the version bump itself is reverted.
                 self.git_roll_back(self.config.project_dir, self.version_manager.touched_files)
@@ -302,6 +316,12 @@ class PackageDeploy:
             logger.info("Deploy completed")
             return True
         except Exception as e:
+            if self.config.dry_run:
+                logger.error(f"Dry run failed: {e}", exc_info=True)
+                return False
+            if uploaded is False:
+                logger.error(f"Cleanup failed after unconfirmed upload: {e}. Skipping rollback.", exc_info=True)
+                return False
             if uploaded:
                 logger.error(
                     f"{self.config.package_name} {new_version} WAS published, but a later step failed: "
@@ -488,15 +508,15 @@ class PackageDeploy:
         with os.scandir(path) as it:
             return next(it, None) is not None
 
-    def cleanup_build_files(self):
-        logger.info('Deleting build, dist and egg-info files after deployment')
+    def cleanup_build_files(self, preserve_dist: bool = False):
+        logger.info('Cleaning build files after deployment')
         project_dir = Path(self.config.project_dir)
         # setuptools writes *.egg-info next to the top-level packages, i.e. under source_root.
         egg_root = project_dir / self.config.source_root
         # Cython intermediates are generated under build/cython. Never recursively
         # remove *.c from the package tree because projects may own those sources.
-        if self.config.keep_dist:
-            logger.info(f"--keep-dist: leaving {project_dir / 'dist'} in place")
+        if self.config.keep_dist or preserve_dist:
+            logger.info(f"Keeping {project_dir / 'dist'}")
         else:
             shutil.rmtree(project_dir / 'dist', ignore_errors=True)
         shutil.rmtree(project_dir / 'build', ignore_errors=True)

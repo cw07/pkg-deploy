@@ -16,6 +16,7 @@ class Upload(ABC):
 
     @abstractmethod
     def upload(self, config: DeployConfig, dist_dir: Path) -> bool:
+        """Raise on local preparation errors; False means the remote result is uncertain."""
         pass
 
 
@@ -42,37 +43,34 @@ class TwineUpload(Upload):
         return wheel_files
 
     def upload(self, config: DeployConfig, dist_dir: Path) -> bool:
-        try:
-            cmd = [sys.executable, "-m", "twine", "upload",
-                   "--disable-progress-bar",
-                   "--verbose"
-                   ]
-
-            wheel_files = self.get_wheel_files(config)
-            wheel_paths = [str(dist_dir / wheel_file) for wheel_file in wheel_files]
-            cmd.extend(wheel_paths)
-
-            if config.repository_name != "pypi":
-                cmd.extend(["--repository-url", config.repository_url])
-
-            # Credentials go through TWINE_USERNAME / TWINE_PASSWORD, never argv.
-            env = os.environ.copy()
-            if config.username:
-                env["TWINE_USERNAME"] = config.username
-            if config.password:
-                env["TWINE_PASSWORD"] = config.password
-
-            logger.info(f"Running: {' '.join(cmd)}")
-
-            if config.dry_run:
-                logger.info(f"DRY RUN: wheel files from dist directory: {wheel_files}")
-                logger.info(f"DRY RUN: cmd: {cmd}")
-            else:
-                result = subprocess.run(cmd, capture_output=True, text=True, env=env)
-                if result.returncode != 0:
-                    raise ValueError(f"Upload failed, \nstdout: {result.stdout}\nstderr: {result.stderr}")
-                logger.info(f"Package uploaded to {config.repository_url} successfully")
+        wheel_files = self.get_wheel_files(config)
+        target = config.repository_name or config.repository_url
+        if config.dry_run:
+            logger.info(f"DRY RUN: Would upload {wheel_files} to {target}")
             return True
-        except Exception as e:
-            logger.error(f"Package upload error: {e}")
+
+        cmd = [sys.executable, "-m", "twine", "upload", "--disable-progress-bar", "--verbose"]
+        cmd.extend(str(dist_dir / wheel_file) for wheel_file in wheel_files)
+        if config.repository_name != "pypi":
+            cmd.extend(["--repository-url", config.repository_url])
+
+        # Credentials go through TWINE_USERNAME / TWINE_PASSWORD, never argv.
+        env = os.environ.copy()
+        if config.username:
+            env["TWINE_USERNAME"] = config.username
+        if config.password:
+            env["TWINE_PASSWORD"] = config.password
+
+        logger.info(f"Running: {' '.join(cmd)}")
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        except (FileNotFoundError, PermissionError):
+            raise  # Twine could not be started.
+        except (Exception, KeyboardInterrupt) as e:
+            logger.error(f"Twine upload unconfirmed for {wheel_files}: {e}")
             return False
+        if result.returncode != 0:
+            logger.error(f"Twine upload failed for {wheel_files}.\nstdout: {result.stdout}\nstderr: {result.stderr}")
+            return False
+        logger.info(f"Package uploaded to {target} successfully")
+        return True

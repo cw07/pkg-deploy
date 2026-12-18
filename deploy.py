@@ -1,3 +1,4 @@
-from src.pkg_deploy import PackageDeploy
+from src.pkg_deploy.deploy import main
 
-PackageDeploy().deploy()
+if __name__ == "__main__":
+    main()

@@ -2,8 +2,11 @@
 what that file must carry so a field added to pyproject cannot be silently
 dropped from the wheel metadata."""
 import ast
+import runpy
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
 import tomlkit
 
 from pkg_deploy.build import CythonBuildStrategy, DeployConfig
@@ -82,3 +85,20 @@ def test_no_extras_when_pyproject_has_none(tmp_path):
     source, tree = _generate(tmp_path, pyproject)
     assert "extras_require" not in source
     assert "install_requires" in _setup_kwargs(tree)
+
+
+def test_minify_failure_restores_previous_and_current_sources(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    config.use_minifier = True
+    files = [config.package_dir / name for name in ("one.py", "two.py")]
+    originals = [b"value = 'one'\n", b"value = 'two'\r\n"]
+    for path, content in zip(files, originals):
+        path.write_bytes(content)
+    CythonBuildStrategy.create_setup_py_for_cython(config, tomlkit.parse(PYPROJECT))
+
+    monkeypatch.chdir(tmp_path)
+    with patch("python_minifier.minify", side_effect=["x=1", SyntaxError("minify failed")]):
+        with pytest.raises(SyntaxError, match="minify failed"):
+            runpy.run_path("setup.py")
+
+    assert [path.read_bytes() for path in files] == originals

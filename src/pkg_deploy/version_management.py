@@ -16,8 +16,8 @@ class VersionManager:
     def __init__(self, pyproject_path: Path, toml_config: TOMLDocument):
         self.pyproject_path = pyproject_path
         self.toml_config = toml_config
-        # Files the last bump_version() wrote (or, under dry_run, would have written).
-        # This is exactly the set git_push() stages and git_roll_back() restores.
+        # Record each path before writing so rollback includes a partially written file.
+        # In dry-run mode the same list is used for the Git preview.
         self.touched_files = []
 
     def get_current_version(self) -> str:
@@ -83,19 +83,18 @@ class VersionManager:
         if not dry_run:
             self.toml_config['project']['version'] = new_version
             save_config(self.toml_config, self.pyproject_path)
-        self.touched_files += self.update_bumpversion_files(current_version, new_version, dry_run)
+        self.update_bumpversion_files(current_version, new_version, dry_run)
 
         logger.info(f"Version bumped from {current_version} to {new_version}")
         return new_version
 
-    def update_bumpversion_files(self, current_version: str, new_version: str, dry_run: bool = False) -> list:
-        """Rewrite the files listed under [tool.bumpversion.file]; return their paths."""
+    def update_bumpversion_files(self, current_version: str, new_version: str, dry_run: bool = False) -> None:
+        """Track and update the matching files listed under [tool.bumpversion.file]."""
         bumpversion_config = self.toml_config.get('tool', {}).get('bumpversion', {})
         files = bumpversion_config.get('file', [])
         if isinstance(files, dict):
             files = [files]
 
-        touched = []
         for file_config in files:
             filename = file_config.get('filename')
             if not filename:
@@ -119,8 +118,7 @@ class VersionManager:
                 logger.warning(f"Search pattern '{old_str}' not found in {filename}, skipping.")
                 continue
 
+            self.touched_files.append(file_path)
             if not dry_run:
                 file_path.write_text(content.replace(old_str, new_str), encoding='utf-8')
                 logger.info(f"Updated {filename}: '{old_str}' -> '{new_str}'")
-            touched.append(file_path)
-        return touched

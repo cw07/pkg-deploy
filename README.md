@@ -23,7 +23,7 @@ Modern Python Package Deployment Tool
 
 ### Requirements
 
-- Python 3.8 or newer
+- Python 3.11 or newer to run `pkg-deploy`
 - `git` 2.23 or newer on `PATH` (the rollback uses `git restore --staged --worktree`; on an older
   git a failed run still stops correctly, but the version bump has to be reverted by hand)
 - Docker, only for `--cibuildwheel` on Linux
@@ -92,7 +92,7 @@ build-backend = "setuptools.build_meta"
 name = "your-package-name"
 version = "1.0.0"
 description = "Your package description"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
     { name = "Your Name", email = "your.email@example.com" },
 ]
@@ -258,15 +258,18 @@ field and does not control it.
 ### Multiple Python Version Builds with cibuildwheel
 
 Pass CPython versions after `--cibuildwheel` or `-cbw` to build them in one run.
+The Python version used to run `pkg-deploy` does not set the minimum Python version of the target project.
 For example, `-cbw 3.12 3.13` sets `CIBW_BUILD="cp312-* cp313-*"` for the build process
 without overriding the architecture settings. Without versions, cibuildwheel uses its existing configuration.
+If any explicitly requested version has no matching build target, deployment stops before
+the version bump and reports the missing versions.
 
 cibuildwheel builds for the operating system it is running on: on Linux it produces manylinux
 wheels (inside Docker), on macOS macOS wheels, on Windows Windows wheels. To cover several
 platforms, run `pkg-deploy --cibuildwheel` once on each — it does not cross-compile.
 
 #### Benefits
-- **Multiple Python Versions**: One run yields a wheel for every version in `build = "cp38-* cp39-* ..."`
+- **Multiple Python Versions**: One run yields a wheel for every version in `build = "cp311-* cp312-* ..."`
 - **Proper Platform Tags**: Wheels are tagged and (on Linux) audited for manylinux compatibility
 
 #### Requirements
@@ -281,7 +284,7 @@ Add cibuildwheel configuration to your `pyproject.toml` (Optional):
 ```toml
 [tool.cibuildwheel]
 # Specify which Python versions to build for
-build = "cp38-* cp39-* cp310-* cp311-* cp312-* cp313-*"
+build = "cp311-* cp312-* cp313-*"
 before-build = "pip install Cython"
 
 [tool.cibuildwheel.linux]
@@ -355,9 +358,9 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--repository-url, -ru`: Repository upload URL (prompts for username/password if not in .pypirc)
 - `--username, -u`: Authentication username (optional if configured in .pypirc)
 - `--password, -p`: Authentication password/token (optional if configured in .pypirc)
-- `--discard-version-bump`: Leave the repository untouched — no bump commit, no tag, no push, and the version bump written to `pyproject.toml` is reverted after a successful upload. The published version is then recorded nowhere in the repo, so the next deploy resolves to that same version again and the upload clashes; pair it with `--new-version`
+- `--discard-version-bump`: Only applies to real uploads. Revert the version bump after a successful upload, without committing, tagging or pushing. Use `--new-version` on the next release to avoid reusing the published version.
 - `--skip-git-status-check`: Skip Git status validation before deployment
-- `--dry-run`: Build the wheel and log what would be uploaded, without publishing it, bumping the version, or touching Git. The build itself really runs, so `dist/` and `build/` are created and then cleaned up — add `--keep-dist` to look at the wheel
+- `--dry-run`: Build the wheel and preview the upload without reading `.pypirc` or prompting for credentials. Git status is checked by default, but no version bump, upload or Git changes occur, even on failure. `--discard-version-bump` is ignored. Build cleanup still runs; use `--keep-dist` to inspect the wheel.
 - `--keep-dist`: Leave `dist/` in place after the run instead of deleting it, so the built wheel can be inspected or reused (e.g. attached to a release). `dist/` is always emptied before the next build, so a kept wheel is never uploaded twice. If your `.gitignore` does not cover `dist/`, the next run's clean-tree check will point at it
 - `--verbose, -V`: Debug logging, including the full output of the build tool (which packages the isolated build environment installed, which modules were cythonized, compiler warnings)
 
@@ -397,6 +400,13 @@ For PyPI, use API tokens instead of passwords:
 ## Troubleshooting
 
 ### Common Issues
+
+**Twine upload failed or was interrupted**
+
+The repository may already contain some or all of the wheels. If Twine reports a failure,
+`pkg-deploy` exits with code 1, keeps the version bump and `dist/` even without `--keep-dist`,
+and skips Git rollback, commit, tag and push. Check the remote release against the retained
+files and upload only missing wheels. Do not rerun deployment: a new build clears `dist/`.
 
 **Git Repository Not Clean**
 ```
