@@ -4,7 +4,6 @@ import logging
 import textwrap
 import subprocess
 from pathlib import Path
-from typing import List, Optional
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from packaging.utils import canonicalize_name
@@ -25,17 +24,17 @@ class DeployConfig:
     packages: list[str]
     pyproject_path: Path
     version_type: str
-    new_version: str
+    new_version: str | None
     use_cython: bool
     use_cibuildwheel: bool
     use_minifier: bool
-    repository_name: str
-    repository_url: Optional[str] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
+    repository_name: str | None
+    repository_url: str | None = None
+    username: str | None = None
+    password: str | None = None
     dry_run: bool = False
     keep_dist: bool = False
-    cibuildwheel_versions: Optional[List[str]] = None
+    cibuildwheel_versions: list[str] | None = None
 
 
 def resolve_source_root(project_dir: Path, toml_config: TOMLDocument) -> str:
@@ -275,7 +274,7 @@ class CythonBuildStrategy(BuildStrategy):
         # Interpolating them raw inside quotes breaks the generated file as soon as a
         # description or author name contains a quote (e.g. "O'Brien"); repr() always
         # yields a valid Python literal.
-        project = toml_config["project"]
+        project = toml_config["project"].unwrap()
         name = str(project["name"])
         version = str(project["version"])
         description = str(project.get("description", ""))
@@ -291,13 +290,8 @@ class CythonBuildStrategy(BuildStrategy):
         else:
             entry_points = []
 
-        # Same rule for the two dependency tables: .unwrap() to plain list/dict, then
-        # repr() below. str() of tomlkit's Array/Table happens to print alike today,
-        # but only repr() of a plain object is guaranteed to be a valid Python literal.
-        dependencies = project.get("dependencies")
-        install_requires = dependencies.unwrap() if dependencies else []
-        optional = project.get("optional-dependencies")
-        extras_require = optional.unwrap() if optional else {}
+        install_requires = project.get("dependencies", [])
+        extras_require = project.get("optional-dependencies", {})
 
         root = config.project_dir / config.source_root
         py_files = [
@@ -306,7 +300,7 @@ class CythonBuildStrategy(BuildStrategy):
             for path in root.joinpath(*package.split(".")).glob("*.py")
             if path.name != "__init__.py"
         ]
-        directives = {"language_level": "3"}
+        directives: dict[str, str | bool] = {"language_level": "3"}
         if config.use_minifier:
             # Minified locals may reuse names across scopes. Cython's annotation
             # typing would incorrectly apply a local type to a comprehension variable.

@@ -171,12 +171,12 @@ class PackageDeploy:
             raise SystemExit(1)
 
         self.check_require_package(self.args.cython)
-        package_name = toml_config["project"]["name"]
+        package_name = str(toml_config["project"].unwrap()["name"])
         source_root = resolve_source_root(project_dir, toml_config)
         root = project_dir / source_root
         settings = toml_config.get("tool", {}).get("setuptools", {}).get("packages", {})
         find = settings.get("find", {}) if isinstance(settings, dict) else {}
-        declared = settings.unwrap() if isinstance(settings, list) else None
+        declared = [str(name) for name in settings] if isinstance(settings, list) else None
         include = declared if declared is not None else find.get("include")
         if source_root == "." and include is None:
             scan_dir = project_dir / package_name.replace("-", "_")
@@ -197,7 +197,7 @@ class PackageDeploy:
             "include": include if include is not None else ["*"],
             "exclude": find.get("exclude", []),
         }
-        packages = finder(**discovery)
+        packages: list[str] = finder(**discovery)
         if declared is not None:
             missing = sorted(set(declared) - set(packages))
             if missing:
@@ -339,7 +339,7 @@ class PackageDeploy:
             )
         return True
 
-    def get_twine_upload_info(self):
+    def get_twine_upload_info(self) -> tuple[str, str, str]:
         if not self.args.repository_name:
             # Explicit --repository-url: .pypirc is not consulted at all.
             url = self.args.repository_url

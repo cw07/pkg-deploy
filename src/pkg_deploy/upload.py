@@ -27,10 +27,11 @@ class TwineUpload(Upload):
     """Upload the wheels with twine; works for PyPI and private indexes alike."""
 
     @staticmethod
-    def get_wheel_files(config: DeployConfig):
+    def get_wheel_files(config: DeployConfig) -> list[str]:
         # A dry run builds the current version, not the proposed bump.
         expected_name = canonicalize_name(config.package_name)
-        expected_version = Version(load_config(config.pyproject_path)["project"]["version"])
+        project = load_config(config.pyproject_path)["project"].unwrap()
+        expected_version = Version(str(project["version"]))
         wheel_files = []
         dist_dir = config.project_dir / 'dist'
         for binary in dist_dir.glob("*.whl"):
@@ -64,6 +65,7 @@ class TwineUpload(Upload):
         cmd = [sys.executable, "-m", "twine", "upload", "--disable-progress-bar", "--verbose"]
         cmd.extend(str(wheel_file) for wheel_file in wheel_files)
         # Pin the target even for PyPI so TWINE_REPOSITORY_URL cannot redirect the upload.
+        assert config.repository_url is not None
         cmd.extend(["--repository-url", config.repository_url])
 
         # Credentials go through TWINE_USERNAME / TWINE_PASSWORD, never argv.

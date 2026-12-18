@@ -1,7 +1,8 @@
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
 from tomlkit import TOMLDocument
+from tomlkit.items import Table
 
 from .utils import parse_prerelease, load_config, save_config
 
@@ -15,11 +16,12 @@ class VersionManager:
     def __init__(self, pyproject_path: Path, toml_config: TOMLDocument):
         self.pyproject_path = pyproject_path
         self.toml_config = toml_config
+        self.project = cast(Table, toml_config["project"])
         # Files for the release commit or the dry-run Git preview.
-        self.touched_files = []
+        self.touched_files: list[Path] = []
 
     def get_current_version(self) -> str:
-        return str(self.toml_config['project']['version'])
+        return str(self.project['version'])
 
     # Pre-release stages in ascending order. A bump may only move forward through them.
     _PRERELEASE_STAGES = {'alpha': 'a', 'beta': 'b', 'rc': 'rc'}
@@ -79,7 +81,7 @@ class VersionManager:
 
         self.touched_files = [self.pyproject_path]
         if not dry_run:
-            self.toml_config['project']['version'] = new_version
+            self.project['version'] = new_version
             save_config(self.toml_config, self.pyproject_path)
         self.update_bumpversion_files(current_version, new_version, dry_run)
 

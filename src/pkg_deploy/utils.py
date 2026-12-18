@@ -5,7 +5,7 @@ import getpass
 import argparse
 import configparser
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import NotRequired, Optional, TypedDict
 from tomlkit.toml_document import TOMLDocument
 
 
@@ -16,7 +16,7 @@ def get_credentials(username: Optional[str] = None,
                     password: Optional[str] = None,
                     url: str = "",
                     is_pypi: bool = False
-                    ) -> Tuple[Optional[str], Optional[str]]:
+                    ) -> tuple[str, str]:
     is_pypi = "upload.pypi.org" in url or is_pypi
     if not username:
         if is_pypi:
@@ -73,7 +73,12 @@ def parse_prerelease(version: str):
         raise ValueError(f"Invalid version format: {version}")
 
 
-def get_pypirc_info() -> dict:
+class PyPIRCInfo(TypedDict):
+    index_servers: NotRequired[list[str]]
+    repositories: dict[str, dict[str, str]]
+
+
+def get_pypirc_info() -> PyPIRCInfo:
     """
     Read and parse .pypirc file from user's home directory.
     Returns a dictionary with repository configurations; raises on any problem.
@@ -88,10 +93,6 @@ def get_pypirc_info() -> dict:
     except configparser.Error as e:
         raise ValueError(f"Malformed .pypirc at {pypirc_path}: {e}") from e
 
-    pypirc_info = {}
-    if config.has_section('distutils') and config.has_option('distutils', 'index-servers'):
-        pypirc_info['index_servers'] = config.get('distutils', 'index-servers').split()
-
     repositories = {
         section: {option: config.get(section, option) for option in config.options(section)}
         for section in config.sections()
@@ -100,7 +101,9 @@ def get_pypirc_info() -> dict:
     if not repositories:
         raise ValueError(f"No repositories configuration found in {pypirc_path}")
 
-    pypirc_info['repositories'] = repositories
+    pypirc_info: PyPIRCInfo = {'repositories': repositories}
+    if config.has_section('distutils') and config.has_option('distutils', 'index-servers'):
+        pypirc_info['index_servers'] = config.get('distutils', 'index-servers').split()
     return pypirc_info
 
 
