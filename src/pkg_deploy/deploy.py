@@ -109,12 +109,12 @@ def parse_args(args):
 
     parser.add_argument(
         "--username", "-u",
-        help="Username; prompted for if omitted and not in ~/.pypirc"
+        help="Username; overrides the username in ~/.pypirc"
     )
 
     parser.add_argument(
         "--password", "-p",
-        help="Password or API token; prompted for (hidden) if omitted and not in ~/.pypirc"
+        help="Password or API token; overrides the password in ~/.pypirc"
     )
 
     parser.add_argument(
@@ -360,33 +360,28 @@ class PackageDeploy:
                 raise
             repos = {}
 
-        if self.args.repository_name == "pypi":
+        is_pypi = self.args.repository_name == "pypi"
+        if is_pypi:
             repository_info = repos.get("pypi", {})
             url = repository_info.get("repository") or "https://upload.pypi.org/legacy/"
-            username = "__token__"
-            password = repository_info.get("password")
-            if not password:
-                _, password = get_credentials(username=username, is_pypi=True)
         elif self.args.repository_name in repos:
             repository_info = repos[self.args.repository_name]
             url = repository_info.get("repository")
-            username = repository_info.get("username")
-            password = repository_info.get("password")
             if not url:
                 raise ValueError(
                     f"Repository '{self.args.repository_name}' must have a 'repository' url in .pypirc. "
                     f"Only 'pypi' can omit the repository URL.")
-            if not username or not password:
-                username, password = get_credentials(
-                    username=username,
-                    password=password,
-                    url=url
-                )
         else:
             raise ValueError(
                 f"Repository '{self.args.repository_name}' not found in .pypirc. "
                 "Add it to .pypirc or use --repository-url instead of --repository-name."
             )
+        username, password = get_credentials(
+            username=self.args.username or repository_info.get("username"),
+            password=self.args.password or repository_info.get("password"),
+            url=url,
+            is_pypi=is_pypi,
+        )
         return url, username, password
 
     @staticmethod

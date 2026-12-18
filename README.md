@@ -170,10 +170,13 @@ With `--cython` (`-c`), every package directory on the path to a `.py` file must
 Specify exactly one of `-rn` (`--repository-name`) or `-ru` (`--repository-url`), even for
 `--dry-run`. Passing both or neither is an error.
 
-`--repository-name` looks the index up in a `.pypirc` file in your home directory. It is only
-needed for that: `--repository-url` never reads it (credentials are taken from `--username` /
-`--password` or prompted for), and `--repository-name pypi` works without it too, prompting for
-the API token. Location:
+With `-rn`, the username and password are resolved independently: command-line options
+(`-u`, `-p`) override the named section in `.pypirc`. Only missing values are prompted for.
+For example, `-rn private -u alex` uses `alex` with the password from `[private]` if present.
+`-rn pypi` works without a config file and defaults to `__token__` when no username is given.
+`-ru` bypasses `.pypirc` entirely. Dry runs do not read or prompt for credentials.
+
+Configuration file location:
 - Unix/macOS: `~/.pypirc`
 - Windows: `C:\Users\username\.pypirc`
 

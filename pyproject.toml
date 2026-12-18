@@ -57,10 +57,6 @@ replace = '__version__ = "{new_version}"'
 build = "cp311-* cp312-* cp313-*"
 before-build = "pip install Cython"
 
-[tool.cibuildwheel.linux]
-# Use manylinux images for better compatibility
-before-all = "yum install -y gcc || apt-get update && apt-get install -y gcc"
-
 [tool.cibuildwheel.macos]
 # Ensure Cython is available for macOS builds
 before-build = "pip install Cython"

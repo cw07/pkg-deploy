@@ -65,6 +65,40 @@ def test_failed_dry_run_never_rolls_back(project, outcome):
             rollback.assert_not_called()
 
 
+@pytest.mark.parametrize("repo, args, expected", [
+    ("private", ["-u", "cli-user", "-p", "cli-pass"], ("cli-user", "cli-pass")),
+    ("private", ["-u", "cli-user"], ("cli-user", "file-pass")),
+    ("private", ["-p", "cli-pass"], ("file-user", "cli-pass")),
+    ("pypi", ["-p", "cli-pass"], ("__token__", "cli-pass")),
+])
+def test_named_repository_credential_priority(project, repo, args, expected):
+    entry = {"password": "file-pass"}
+    if repo == "private":
+        entry.update(repository="https://example.invalid/", username="file-user")
+    with (
+        patch("pkg_deploy.deploy.get_pypirc_info", return_value={"repositories": {repo: entry}}),
+        patch("builtins.input") as username,
+        patch("getpass.getpass") as password,
+    ):
+        config = PackageDeploy([*project, "-rn", repo, *args]).config
+    assert (config.username, config.password) == expected
+    username.assert_not_called()
+    password.assert_not_called()
+
+
+def test_named_repository_prompts_only_for_missing_password(project):
+    entry = {"repository": "https://example.invalid/"}
+    with (
+        patch("pkg_deploy.deploy.get_pypirc_info", return_value={"repositories": {"private": entry}}),
+        patch("builtins.input") as username,
+        patch("getpass.getpass", return_value="prompted") as password,
+    ):
+        config = PackageDeploy([*project, "-rn", "private", "-u", "cli-user"]).config
+    assert (config.username, config.password) == ("cli-user", "prompted")
+    username.assert_not_called()
+    password.assert_called_once()
+
+
 def test_pypirc_password_preserves_percent_signs(project, tmp_path):
     (tmp_path / ".pypirc").write_text(
         "[private]\nrepository = https://example.invalid/\nusername = demo\npassword = abc%123%%\n"
