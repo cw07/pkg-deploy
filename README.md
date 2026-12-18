@@ -165,17 +165,12 @@ include = ["other", "other.*"]
 ```
 
 In both layouts, every directory in an explicit `packages` list must exist in HEAD.
-The full list is preserved, including data directories and namespace parents without
-their own `.py` files. At least one selected package must contain Python source.
-An individual `include` pattern may match nothing as long as the selection finds at least one package.
+`pkg-deploy` preserves declared and discovered packages even when they have no `.py`
+files. Data-only packages and empty selections are allowed. An empty selection does
+not fall back to the project name and may produce a metadata-only wheel.
 
-Only when neither `packages` nor `include` is specified does `pkg-deploy` look for
-`my_package/` next to `pyproject.toml` for a project named `my-package`. An explicit
-selection that matches no packages fails without falling back to the project name.
-
-Both standard and Cython builds stop before requesting credentials if no Python package
-is found in HEAD. An empty source root, data files alone, or a loose module such as
-`src/helper.py` does not count as a package.
+For a flat layout without `packages` or `include`, a project named `my-package`
+still requires `my_package/` next to `pyproject.toml`.
 
 With `--cython` (`-c`), only selected packages and their parent packages are checked
 for `__init__.py` before the version bump. For example, `src/demo/sub/module.py` requires

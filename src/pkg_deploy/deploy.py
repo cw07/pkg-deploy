@@ -190,14 +190,14 @@ class PackageDeploy:
                 )
             include = [scan_dir.name, f"{scan_dir.name}.*"]
 
-        # Discover candidates without requiring __init__.py so Cython can report missing files.
-        namespaces = self.args.cython or find.get("namespaces", True)
+        namespaces = find.get("namespaces", True)
         finder = find_namespace_packages if namespaces else find_packages
-        packages = finder(
-            where=str(root),
-            include=include if include is not None else ["*"],
-            exclude=find.get("exclude", []),
-        )
+        discovery = {
+            "where": str(root),
+            "include": include if include is not None else ["*"],
+            "exclude": find.get("exclude", []),
+        }
+        packages = finder(**discovery)
         if declared is not None:
             missing = sorted(set(declared) - set(packages))
             if missing:
@@ -206,18 +206,11 @@ class PackageDeploy:
                     f"'{source_root}' in HEAD: {', '.join(missing)}. "
                     "Check [tool.setuptools].packages for typos and commit the package files to Git."
                 )
-        # Data packages and namespace parents can be declared without direct Python sources.
-        if namespaces:
-            packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
         if self.args.cython:
-            sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
+            # Strict discovery skips missing __init__.py files before we can report them.
+            candidates = packages if namespaces else find_namespace_packages(**discovery)
+            sources = (p for name in candidates for p in root.joinpath(*name.split(".")).glob("*.py"))
             self.check_cython_packages(sources, root)
-        if not packages:
-            raise ValueError(
-                f"No Python packages found under source root '{source_root}' in HEAD for '{package_name}'. "
-                "Check packages, packages.find.include/exclude and the source root in pyproject.toml, "
-                "and commit the package files to Git."
-            )
 
         if self.args.dry_run:
             url, username, password = self.args.repository_url, None, None

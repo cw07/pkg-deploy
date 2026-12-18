@@ -61,14 +61,16 @@ def test_explicit_namespace_parent_is_found_but_cython_requires_init(project, ca
     assert str(root / "src/company/__init__.py") in caplog.text
 
 
-def test_explicit_data_only_selection_still_fails(project):
+@pytest.mark.parametrize("cython", [False, True])
+def test_explicit_data_only_selection_is_allowed(project, cython):
     root = project.args.project_dir
     (root / "demo_pkg/data").mkdir()
     (root / "demo_pkg/data/spec.yaml").touch()
     path = root / "pyproject.toml"
     path.write_text(path.read_text() + "[tool.setuptools]\npackages = ['demo_pkg.data']\n")
-    with pytest.raises(ValueError, match="No Python packages found"):
-        project.load_project(root)
+    project.args.cython = cython
+    config, _ = project.load_project(root)
+    assert config.packages == ["demo_pkg.data"]
 
 
 @pytest.mark.parametrize("source_root", [".", "src"])
@@ -135,27 +137,42 @@ def test_invalid_source_root_fails_before_credentials(project, settings, error):
 
 
 @pytest.mark.parametrize("args", [[], ["-c"]])
-@pytest.mark.parametrize("source_root", ["src", "."])
-def test_no_packages_fails_before_credentials(tmp_path, args, source_root):
-    scan_dir = tmp_path / ("demo" if source_root == "." else source_root)
-    scan_dir.mkdir()
-    (scan_dir / "README.txt").touch()
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "tests/__init__.py").touch()
+def test_empty_src_selection_is_allowed(tmp_path, args):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/README.txt").touch()
     (tmp_path / "pyproject.toml").write_text(
         "[project]\nname = 'demo'\nversion = '1.0.0'\n"
-        + ("[tool.setuptools.packages.find]\nwhere = ['src']\n" if source_root == "src" else "")
+        "[tool.setuptools.packages.find]\nwhere = ['src']\n"
     )
-    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", *args])
-    with (
-        patch.object(deploy, "check_require_package"),
-        patch.object(deploy, "get_twine_upload_info") as credentials,
-        pytest.raises(ValueError, match="No Python packages found") as error,
-    ):
-        deploy.load_project(tmp_path)
-    assert f"source root '{source_root}'" in str(error.value)
-    assert "pyproject.toml" in str(error.value)
-    credentials.assert_not_called()
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run", *args])
+    with patch.object(deploy, "check_require_package"):
+        config, _ = deploy.load_project(tmp_path)
+    assert config.packages == []
+
+
+@pytest.mark.parametrize("source_root", [".", "src"])
+@pytest.mark.parametrize("namespaces", [True, False])
+def test_cython_find_preserves_data_packages(tmp_path, source_root, namespaces):
+    package = tmp_path / source_root / "demo"
+    (package / "data").mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "a.py").touch()
+    (package / "data/spec.yaml").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        f"[tool.setuptools.packages.find]\nwhere = ['{source_root}']\ninclude = ['demo', 'demo.*']\n"
+        + ("" if namespaces else "namespaces = false\n")
+        + "[tool.setuptools.package-data]\n'demo.data' = ['*.yaml']\n"
+    )
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run", "-c"])
+    with patch.object(deploy, "check_require_package"):
+        config, doc = deploy.load_project(tmp_path)
+    assert config.packages == (["demo", "demo.data"] if namespaces else ["demo"])
+    CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
+    if source_root == ".":
+        assert doc["tool"]["setuptools"]["packages"] == config.packages
+    files = CythonBuildStrategy.create_setup_py_for_cython(config, doc)
+    assert files == [(package / "a.py").relative_to(tmp_path).as_posix()]
 
 
 @pytest.mark.parametrize("explicit_root", [False, True])
@@ -212,8 +229,8 @@ def test_flat_explicit_selection_never_falls_back_to_project_name(project, setti
     root = project.args.project_dir
     path = root / "pyproject.toml"
     path.write_text(path.read_text() + f"[tool.setuptools]\n{settings}\n")
-    with pytest.raises(ValueError, match="No Python packages found"):
-        project.load_project(root)
+    config, _ = project.load_project(root)
+    assert config.packages == []
 
 
 def test_flat_explicit_cython_checks_selected_package_parents(project, caplog):
