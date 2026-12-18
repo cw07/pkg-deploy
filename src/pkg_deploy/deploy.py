@@ -176,7 +176,8 @@ class PackageDeploy:
         root = project_dir / source_root
         settings = toml_config.get("tool", {}).get("setuptools", {}).get("packages", {})
         find = settings.get("find", {}) if isinstance(settings, dict) else {}
-        include = settings if isinstance(settings, list) else find.get("include")
+        declared = settings.unwrap() if isinstance(settings, list) else None
+        include = declared if declared is not None else find.get("include")
         if source_root == "." and include is None:
             scan_dir = project_dir / package_name.replace("-", "_")
             if scan_dir.parent != project_dir or not scan_dir.is_dir():
@@ -197,17 +198,17 @@ class PackageDeploy:
             include=include if include is not None else ["*"],
             exclude=find.get("exclude", []),
         )
-        # Namespace discovery also returns empty and data-only directories.
-        if namespaces:
-            packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
-        if isinstance(settings, list):
-            missing = sorted(set(settings) - set(packages))
+        if declared is not None:
+            missing = sorted(set(declared) - set(packages))
             if missing:
                 raise ValueError(
                     f"Packages declared in pyproject.toml but not found under source root "
                     f"'{source_root}' in HEAD: {', '.join(missing)}. "
                     "Check [tool.setuptools].packages for typos and commit the package files to Git."
                 )
+        # Data packages and namespace parents can be declared without direct Python sources.
+        if namespaces:
+            packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
         if self.args.cython:
             sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
             self.check_cython_packages(sources, root)
@@ -227,7 +228,7 @@ class PackageDeploy:
             package_name=package_name,
             project_dir=project_dir,
             source_root=source_root,
-            packages=packages,
+            packages=declared if declared is not None else packages,
             pyproject_path=pyproject_path,
             version_type=self.args.version_type,
             new_version=self.args.new_version,

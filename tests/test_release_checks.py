@@ -24,18 +24,51 @@ def project(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("source_dir", ["", "src"])
-def test_explicit_package_list_resolves_directory(tmp_path, source_dir):
+@pytest.mark.parametrize("args", [[], ["-c"]])
+def test_explicit_package_list_preserves_data_packages(tmp_path, source_dir, args):
     root = tmp_path / source_dir
-    (root / "demo").mkdir(parents=True)
+    (root / "demo/data").mkdir(parents=True)
     (root / "demo/__init__.py").touch()
+    (root / "demo/data/spec.yaml").touch()
     (tmp_path / "pyproject.toml").write_text(
         "[project]\nname = 'demo'\nversion = '1.0.0'\n"
-        "[tool.setuptools]\npackages = ['demo']\n"
+        "[tool.setuptools]\npackages = ['demo.data', 'demo']\n"
         + ('package-dir = {"" = "src"}\n' if source_dir else "")
     )
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run", *args])
     with patch.object(PackageDeploy, "check_require_package"):
-        config, _ = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]).load_project(tmp_path)
+        config, doc = deploy.load_project(tmp_path)
     assert config.source_root == (source_dir or ".")
+    assert config.packages == ["demo.data", "demo"]
+    if config.use_cython:
+        CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
+        assert doc["tool"]["setuptools"]["packages"] == ["demo.data", "demo"]
+
+
+def test_explicit_namespace_parent_is_found_but_cython_requires_init(project, caplog):
+    root = project.args.project_dir
+    (root / "src/company/product").mkdir(parents=True)
+    (root / "src/company/product/__init__.py").touch()
+    path = root / "pyproject.toml"
+    path.write_text(path.read_text() + (
+        "[tool.setuptools]\npackage-dir = {'' = 'src'}\npackages = ['company', 'company.product']\n"
+    ))
+    config, _ = project.load_project(root)
+    assert config.packages == ["company", "company.product"]
+    project.args.cython = True
+    with pytest.raises(SystemExit):
+        project.load_project(root)
+    assert str(root / "src/company/__init__.py") in caplog.text
+
+
+def test_explicit_data_only_selection_still_fails(project):
+    root = project.args.project_dir
+    (root / "demo_pkg/data").mkdir()
+    (root / "demo_pkg/data/spec.yaml").touch()
+    path = root / "pyproject.toml"
+    path.write_text(path.read_text() + "[tool.setuptools]\npackages = ['demo_pkg.data']\n")
+    with pytest.raises(ValueError, match="No Python packages found"):
+        project.load_project(root)
 
 
 @pytest.mark.parametrize("source_root", [".", "src"])

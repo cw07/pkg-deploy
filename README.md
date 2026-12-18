@@ -164,7 +164,9 @@ where = ["."]
 include = ["other", "other.*"]
 ```
 
-In both layouts, every name in an explicit `packages` list must be found in HEAD.
+In both layouts, every directory in an explicit `packages` list must exist in HEAD.
+The full list is preserved, including data directories and namespace parents without
+their own `.py` files. At least one selected package must contain Python source.
 An individual `include` pattern may match nothing as long as the selection finds at least one package.
 
 Only when neither `packages` nor `include` is specified does `pkg-deploy` look for
