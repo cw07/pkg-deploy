@@ -76,11 +76,11 @@ def test_cython_defaults_only_in_build_system(tmp_path, minify):
     CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
     CythonBuildStrategy.create_setup_py_for_cython(config, doc)
 
-    expected = ["setuptools", "Cython>=3.3.0"]
-    if minify:
-        expected.append("python-minifier")
-    assert load_config(config.pyproject_path)["build-system"]["requires"] == expected
-    assert "setup_requires" not in (tmp_path / "setup.py").read_text(encoding="utf-8")
+    assert load_config(config.pyproject_path)["build-system"]["requires"] == ["setuptools", "Cython>=3.3.0"]
+    script = (tmp_path / "setup.py").read_text(encoding="utf-8")
+    assert "setup_requires" not in script
+    assert "python_minifier" not in script
+    assert "_backups" not in script
 
 
 def test_cython_matches_build_requirements_by_normalized_name(tmp_path):
@@ -140,18 +140,42 @@ def test_cython_snapshot_keeps_project_version_and_newlines(tmp_path, newline, d
     assert "Cython>=3.3.0" in load_config(path)["build-system"]["requires"]
 
 
-def test_minify_failure_restores_previous_and_current_sources(tmp_path, monkeypatch):
+@pytest.mark.parametrize("minify", [False, True])
+def test_setup_runs_twice_without_reprocessing_sources(tmp_path, monkeypatch, minify):
+    from python_minifier import minify as real_minify
+
     config = _config(tmp_path)
-    config.use_minifier = True
-    files = [config.package_dir / name for name in ("one.py", "two.py")]
-    originals = [b"value = 'one'\n", b"value = 'two'\r\n"]
-    for path, content in zip(files, originals):
-        path.write_bytes(content)
-    CythonBuildStrategy.create_setup_py_for_cython(config, tomlkit.parse(PYPROJECT))
+    config.use_minifier = minify
+    config.pyproject_path.write_text(PYPROJECT)
+    init = config.package_dir / "__init__.py"
+    module = config.package_dir / "module.py"
+    loose = tmp_path / "src" / "helper.py"
+    source = "# comment\nvalue = 42\n"
+    for path in (init, module, loose):
+        path.write_text(source)
 
     monkeypatch.chdir(tmp_path)
-    with patch("python_minifier.minify", side_effect=["x=1", SyntaxError("minify failed")]):
-        with pytest.raises(SyntaxError, match="minify failed"):
+    with (
+        patch("python_minifier.minify", wraps=real_minify) as shrink,
+        patch("pkg_deploy.build.subprocess.run") as run,
+        patch("Cython.Build.cythonize", return_value=[]) as cythonize,
+        patch("setuptools.setup"),
+    ):
+        run.return_value.returncode = 0
+        assert CythonBuildStrategy().build(config, tomlkit.parse(PYPROJECT))
+        expected = "value=42" if minify else source
+        assert module.read_text() == expected
+        for _ in range(2):
             runpy.run_path("setup.py")
+            assert module.read_text() == expected
 
-    assert [path.read_bytes() for path in files] == originals
+    assert shrink.call_count == int(minify)
+    assert cythonize.call_count == 2
+    assert cythonize.call_args.args[0] == ["src/demo/module.py"]
+    directives = cythonize.call_args.kwargs["compiler_directives"]
+    assert directives["language_level"] == "3"
+    if minify:
+        assert directives["annotation_typing"] is False
+        assert directives["emit_code_comments"] is False
+        assert directives["embedsignature"] is False
+    assert init.read_text() == loose.read_text() == source

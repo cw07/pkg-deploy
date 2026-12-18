@@ -156,7 +156,6 @@ def parse_args(args):
     args.project_dir = args.project_dir.resolve()
     if not args.repository_url and not args.repository_name:
         parser.error("Repository name or URL must not be empty.")
-    # --minify lives inside the generated Cython setup.py; the standard build has no hook for it.
     if args.minify and not args.cython:
         parser.error("--minify/-m only applies to Cython builds. Add --cython/-c, or drop --minify.")
     return args

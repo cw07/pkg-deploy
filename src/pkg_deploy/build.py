@@ -3,6 +3,7 @@ import sys
 import logging
 import textwrap
 import subprocess
+from glob import iglob
 from pathlib import Path
 from typing import List, Optional
 from dataclasses import dataclass
@@ -126,7 +127,9 @@ class CythonBuildStrategy(BuildStrategy):
     def build(self, config: DeployConfig, toml_config: TOMLDocument) -> bool:
         try:
             self.prepare_pyproject_for_cython_build(config, toml_config)
-            self.create_setup_py_for_cython(config, toml_config)
+            py_files = self.create_setup_py_for_cython(config, toml_config)
+            if config.use_minifier:
+                self.minify_sources(config.project_dir, py_files)
             cmd = self.build_cmd(config=config)
             logger.info(f"Running Cython build: {' '.join(cmd)}")
             env = self.build_env(config)
@@ -152,6 +155,23 @@ class CythonBuildStrategy(BuildStrategy):
         except Exception as e:
             logger.error(f"Cython build error: {e}")
             return False
+
+    @staticmethod
+    def minify_sources(project_dir: Path, py_files: list[str]):
+        from python_minifier import minify
+
+        # All backends and Python versions share this disposable HEAD snapshot.
+        for filename in py_files:
+            path = project_dir / filename
+            source = minify(
+                path.read_text(encoding="utf-8"),
+                filename=filename,
+                remove_literal_statements=True,
+                remove_annotations=False,
+                rename_locals=True,
+                rename_globals=False,
+            )
+            path.write_text(source, encoding="utf-8")
 
     @staticmethod
     def _apply_unix_strip_flags(env: dict):
@@ -183,8 +203,6 @@ class CythonBuildStrategy(BuildStrategy):
         build_system = toml_config.setdefault('build-system', {})
         requires = build_system.setdefault('requires', [])
         cython_deps = ['setuptools', 'Cython>=3.3.0']
-        if config.use_minifier:
-            cython_deps.append('python-minifier')
         existing = {canonicalize_name(Requirement(req).name) for req in requires}
         for dep in cython_deps:
             if canonicalize_name(Requirement(dep).name) not in existing:
@@ -193,7 +211,8 @@ class CythonBuildStrategy(BuildStrategy):
         save_config(toml_config, config.pyproject_path)
 
     @staticmethod
-    def create_setup_py_for_cython(config: DeployConfig, toml_config: TOMLDocument):
+    def create_setup_py_for_cython(config: DeployConfig, toml_config: TOMLDocument) -> list[str]:
+        """Generate setup.py and return the same project-relative files passed to Cython."""
         setup_py_path = config.project_dir / "setup.py"
         if setup_py_path.exists():
             # Check if the existing setup.py already uses cythonize
@@ -202,7 +221,7 @@ class CythonBuildStrategy(BuildStrategy):
             
             if 'cythonize' in setup_content:
                 logger.info(f"Using existing setup.py with cythonize at {setup_py_path}")
-                return
+                return []
             
             # If cythonize is not present, raise an error
             raise FileExistsError(
@@ -259,81 +278,35 @@ class CythonBuildStrategy(BuildStrategy):
         optional = project.get("optional-dependencies")
         extras_require = optional.unwrap() if optional else {}
 
-        # Build the ext_modules construction. Generated C sources go under build/cython
-        # so include_package_data cannot copy them into the wheel. When minification is
-        # enabled, Python sources are restored immediately after cythonize() reads them.
+        from setuptools import find_packages
+
+        root = config.project_dir / config.source_root
+        packages = find_packages(where=str(root))
+        # Only compile files under discovered packages, not loose modules or setup.py.
+        py_files = [
+            (Path(config.source_root) / filename).as_posix()
+            for top in sorted({p.split(".")[0] for p in packages})
+            for filename in iglob(f"{top}/**/*.py", root_dir=root, recursive=True)
+            if not filename.endswith("__init__.py")
+        ]
+        directives = {"language_level": "3"}
         if config.use_minifier:
-            minify_lines = [
-                "from python_minifier import minify",
-                "_backups = {}",
-                "try:",
-                "    for _f in py_files:",
-                "        with open(_f, 'r', encoding='utf-8', newline='') as _fh:",
-                "            _src = _fh.read()",
-                "        _backups[_f] = _src",
-                "        with open(_f, 'w', encoding='utf-8') as _fh:",
-                "            _fh.write(minify(",
-                "                _src,",
-                "                filename=_f,",
-                "                remove_literal_statements=True,",
-                "                remove_annotations=False,",
-                "                rename_locals=True,",
-                "                rename_globals=False,",
-                "            ))",
-                "    ext_modules = cythonize(",
-                "        py_files,",
-                "        build_dir='build/cython',",
-                "        compiler_directives={",
-                "            'language_level': '3',",
-                "            'emit_code_comments': False,",
-                "            'embedsignature': False,",
-                "            # Minified source must not be compiled with annotation",
-                "            # typing: rename_locals reuses one short name for a",
-                "            # comprehension variable and an annotated local (legal",
-                "            # Python -- comprehensions scope separately and local",
-                "            # annotations are unenforced), but Cython inlines",
-                "            # comprehensions into the function scope and enforces",
-                "            # the annotation as a C type, raising e.g.",
-                "            # \"TypeError: Expected list, got dict\" at runtime.",
-                "            # Annotations add nothing to a minified binary wheel.",
-                "            'annotation_typing': False,",
-                "        },",
-                "    )",
-                "finally:",
-                "    for _f, _src in _backups.items():",
-                "        with open(_f, 'w', encoding='utf-8', newline='') as _fh:",
-                "            _fh.write(_src)",
-            ]
-        else:
-            minify_lines = [
-                "ext_modules = cythonize(",
-                "    py_files,",
-                "    build_dir='build/cython',",
-                "    compiler_directives={'language_level': '3'},",
-                ")",
-            ]
-        minify_section = "\n        ".join(minify_lines)
+            # Minified locals may reuse names across scopes. Cython's annotation
+            # typing would incorrectly apply a local type to a comprehension variable.
+            directives.update(emit_code_comments=False, embedsignature=False, annotation_typing=False)
 
         setup_py_content = textwrap.dedent(f'''
-        import glob
         from Cython.Build import cythonize
-        from setuptools import setup, find_packages
+        from setuptools import setup
         from setuptools.dist import Distribution
         from setuptools.command.build_py import build_py as _build_py
-    
-        # Only sources that belong to a discovered package are compiled. A bare glob over
-        # the source root would also sweep up tests/, conftest.py and this setup.py itself
-        # whenever the root is the project directory.
-        packages = find_packages(where="{config.source_root}")
-        py_files = [
-            f
-            for top in sorted({{p.split(".")[0] for p in packages}})
-            for f in glob.glob("{config.source_root}/" + top + "/**/*.py", recursive=True)
-        ]
-        py_files = [f for f in py_files if not f.endswith("__init__.py")]
 
-        {minify_section}
-    
+        ext_modules = cythonize(
+            {py_files!r},
+            build_dir='build/cython',
+            compiler_directives={directives!r},
+        )
+
         class build_py(_build_py):
             def find_package_modules(self, package, package_dir):
                 modules = super().find_package_modules(package, package_dir)
@@ -363,7 +336,7 @@ class CythonBuildStrategy(BuildStrategy):
             entry_points={{
                 'console_scripts': {entry_points}
             }},
-            packages=packages,
+            packages={packages!r},
             package_dir={{"": "{config.source_root}"}},
             include_package_data=True,
             exclude_package_data={{
@@ -378,3 +351,4 @@ class CythonBuildStrategy(BuildStrategy):
 
         with open(config.project_dir / "setup.py", 'w', encoding='utf-8') as f:
             f.write(setup_py_content)
+        return py_files

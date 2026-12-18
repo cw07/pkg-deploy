@@ -112,8 +112,12 @@ def test_failed_build_leaves_original_dist_and_sources(project, tmp_path, outcom
     assert "1.0.0" in (tmp_path / "pyproject.toml").read_text()
 
 
-@pytest.mark.parametrize("leak", [False, True])
-def test_cython_builds_head_and_copies_only_validated_wheels(project, tmp_path, caplog, leak):
+@pytest.mark.parametrize("outcome", ["success", "leak", "minify_error"])
+def test_cython_builds_head_and_copies_only_validated_wheels(project, tmp_path, commit_project, caplog, outcome):
+    source = tmp_path / "demo/module.py"
+    source.write_text("value = 1")
+    commit_project()
+    source.write_text("value = 2")
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text("# local edits")
     (tmp_path / "setup.py").write_text("# not in HEAD")
@@ -127,29 +131,43 @@ def test_cython_builds_head_and_copies_only_validated_wheels(project, tmp_path, 
 
     def compile_wheel(cmd, *, cwd, **kwargs):
         assert "cibuildwheel" in cmd and cwd != tmp_path
+        assert (cwd / "demo/module.py").read_text() == "value=1"
         assert "cythonize" in (cwd / "setup.py").read_text()
         assert "2.0.0" in (cwd / "pyproject.toml").read_text()
         assert not (cwd / "dist").exists() and old.exists()
         (cwd / "dist").mkdir()
         with zipfile.ZipFile(cwd / "dist" / wheel, "w") as archive:
-            archive.writestr("demo/module.py" if leak else "demo/module.pyd", b"module")
+            archive.writestr("demo/module.py" if outcome == "leak" else "demo/module.pyd", b"module")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     with (
+        patch.object(deploy, "load_project", wraps=deploy.load_project) as load,
+        patch("python_minifier.minify", return_value="value=1") as minify,
         patch("pkg_deploy.build.subprocess") as builder,
         patch.object(TwineUpload, "upload", return_value=True) as twine,
         patch.object(deploy, "git_push") as push,
     ):
+        if outcome == "minify_error":
+            minify.side_effect = SyntaxError("minify failed")
         builder.run.side_effect = compile_wheel
-        assert deploy.deploy() is not leak
-    if leak:
+        assert deploy.deploy() is (outcome == "success")
+    minify.assert_called_once()
+    assert minify.call_args.args[0] == "value = 1"
+    if outcome == "minify_error":
+        builder.run.assert_not_called()
+        assert "minify failed" in caplog.text
+    else:
+        builder.run.assert_called_once()
+    if outcome != "success":
         assert old.exists() and not (tmp_path / "dist" / wheel).exists()
-        assert "Source leak" in caplog.text
+        if outcome == "leak":
+            assert "Source leak" in caplog.text
         twine.assert_not_called()
     else:
         assert not old.exists() and (tmp_path / "dist" / wheel).exists()
         twine.assert_called_once()
-    assert not builder.run.call_args.kwargs["cwd"].exists()
+    assert not load.call_args.args[0].exists()
+    assert source.read_text() == "value = 2"
     assert "HEAD" in caplog.text
     assert pyproject.read_text() == "# local edits"
     assert (tmp_path / "setup.py").read_text() == "# not in HEAD"

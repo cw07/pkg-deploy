@@ -265,7 +265,13 @@ pkg-deploy --repository-name pypi --version-type patch --cython --minify
 #### How `setup.py` is handled
 
 A Cython build needs a `setup.py`. With `--minify` (`-m`), an existing `setup.py` stops
-the release before the version bump because minification requires the generated script.
+the release before the version bump. The generated script and minifier use the same list
+of modules, excluding `__init__.py`.
+
+`pkg-deploy` minifies each selected file once in the temporary HEAD snapshot, before
+starting `build` or `cibuildwheel`. All Python targets reuse those files. The interpreter
+running `pkg-deploy` must understand the project's Python syntax.
+
 Without `--minify`, the following rules apply:
 
 | Situation | Behaviour |
@@ -275,7 +281,8 @@ Without `--minify`, the following rules apply:
 | `setup.py` exists without `cythonize` | The build stops with `FileExistsError` — back it up or migrate it to `pyproject.toml` |
 
 For Cython builds, `pkg-deploy` temporarily adds missing dependencies to
-`[build-system].requires`: `setuptools`, `Cython>=3.3.0`, and, with `--minify`, `python-minifier`.
+`[build-system].requires`: `setuptools` and `Cython>=3.3.0`. `python-minifier` is a dependency
+of `pkg-deploy` itself, not injected into the target build.
 Existing declarations are preserved, including any Cython version constraint.
 The build uses `setuptools.build_meta`. The generated script, build dependencies and
 minified sources stay in the temporary snapshot.
