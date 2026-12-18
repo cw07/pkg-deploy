@@ -177,8 +177,6 @@ class PackageDeploy:
         settings = toml_config.get("tool", {}).get("setuptools", {}).get("packages", {})
         find = settings.get("find", {}) if isinstance(settings, dict) else {}
         include = settings if isinstance(settings, list) else find.get("include")
-        explicit_flat = source_root == "." and include is not None
-        scan_dir = root
         if source_root == "." and include is None:
             scan_dir = project_dir / package_name.replace("-", "_")
             if scan_dir.parent != project_dir or not scan_dir.is_dir():
@@ -191,8 +189,8 @@ class PackageDeploy:
                 )
             include = [scan_dir.name, f"{scan_dir.name}.*"]
 
-        # Keep missing __init__.py visible to the Cython check for explicitly selected packages.
-        namespaces = explicit_flat if self.args.cython else find.get("namespaces", True)
+        # Discover candidates without requiring __init__.py so Cython can report missing files.
+        namespaces = self.args.cython or find.get("namespaces", True)
         finder = find_namespace_packages if namespaces else find_packages
         packages = finder(
             where=str(root),
@@ -203,10 +201,7 @@ class PackageDeploy:
         if namespaces:
             packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
         if self.args.cython:
-            if explicit_flat:
-                sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
-            else:
-                sources = scan_dir.rglob("*.py")
+            sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
             self.check_cython_packages(sources, root)
         if not packages:
             raise ValueError(

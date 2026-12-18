@@ -218,6 +218,32 @@ def test_cython_requires_package_inits_before_release(tmp_path, caplog, missing)
     bump.assert_not_called()
 
 
+@pytest.mark.parametrize("root, excluded", [("src", "tests"), (".", "demo.tests")])
+def test_cython_skips_excluded_packages_without_init(tmp_path, root, excluded, caplog):
+    src = tmp_path / root
+    (src / "demo").mkdir(parents=True)
+    (src / "demo/__init__.py").touch()
+    tests = src.joinpath(*excluded.split("."))
+    (tests / "sub").mkdir(parents=True)
+    (tests / "test_demo.py").touch()
+    (tests / "sub/test_more.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        f"[tool.setuptools.packages.find]\nwhere = ['{root}']\nnamespaces = false\n"
+        f"exclude = ['{excluded}', '{excluded}.*']\n"
+    )
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "-c", "--dry-run"])
+    with patch.object(deploy, "check_require_package"):
+        config, _ = deploy.load_project(tmp_path)
+        assert config.packages == ["demo"]
+
+        (src / "demo/sub").mkdir()
+        (src / "demo/sub/module.py").touch()
+        with pytest.raises(SystemExit):
+            deploy.load_project(tmp_path)
+    assert str(src / "demo/sub/__init__.py") in caplog.text
+
+
 @pytest.mark.parametrize("root", ["src", "lib", "custom/path"])
 def test_cython_skips_source_root_and_data_directories(tmp_path, root):
     src = tmp_path / root

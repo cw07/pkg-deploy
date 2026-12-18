@@ -172,9 +172,11 @@ Both standard and Cython builds stop before requesting credentials if no Python 
 is found in HEAD. An empty source root, data files alone, or a loose module such as
 `src/helper.py` does not count as a package.
 
-With `--cython` (`-c`), every package directory on the path to a `.py` file must contain
-`__init__.py`. For example, `src/demo/sub/module.py` requires `demo/__init__.py` and
-`demo/sub/__init__.py`, but not `src/__init__.py`. The check runs before the version bump.
+With `--cython` (`-c`), only selected packages and their parent packages are checked
+for `__init__.py` before the version bump. For example, `src/demo/sub/module.py` requires
+`demo/__init__.py` and `demo/sub/__init__.py`, but not `src/__init__.py`. To skip
+`src/tests/` and its subpackages, set `exclude = ["tests", "tests.*"]` under
+`[tool.setuptools.packages.find]`.
 For flat layouts, the generated Cython build includes only selected packages.
 Sibling directories such as `tests/` are excluded unless explicitly selected.
 
