@@ -181,6 +181,8 @@ class PackageDeploy:
         toml_config = load_config(pyproject_path)
         package_dir = self.resolve_package_dir(toml_config)
         source_root = resolve_source_root(self.args.project_dir, package_dir)
+        if self.args.cython:
+            self.check_cython_packages(package_dir.resolve(), toml_config["project"]["name"])
 
         if self.args.dry_run:
             url, username, password = self.args.repository_url, None, None
@@ -453,6 +455,26 @@ class PackageDeploy:
         if not package_dir.exists():
             raise FileNotFoundError(f"Failed to resolve package directory, directory not found: {package_dir}")
         return package_dir
+
+    def check_cython_packages(self, package_dir: Path, project_name: str):
+        # In a flat layout, scan the package, not sibling tests or virtual environments.
+        flat_package = self.args.project_dir / project_name.replace("-", "_")
+        if package_dir == self.args.project_dir:
+            package_dir = flat_package
+
+        # A configured source root (e.g. src/ or custom/path/) isn't a package.
+        is_root = package_dir.name == "src" or (self.args.package_dir is None and package_dir != flat_package)
+        # Cython derives module names from the entire chain of package directories.
+        checked = {package_dir if is_root else package_dir.parent}
+        for source in package_dir.rglob("*.py"):
+            directory = source.parent
+            while directory not in checked:
+                init = directory / "__init__.py"
+                if not init.is_file():
+                    logger.error("Cython build aborted: missing %s (required by %s)", init, source)
+                    raise SystemExit(1)
+                checked.add(directory)
+                directory = directory.parent
 
     @staticmethod
     def check_wheel_no_source_leak(dist_dir: Path):

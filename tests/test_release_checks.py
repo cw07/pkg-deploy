@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from pkg_deploy.build import StandardBuildStrategy
-from pkg_deploy.deploy import PackageDeploy
+from pkg_deploy.deploy import PackageDeploy, main
 from pkg_deploy.upload import TwineUpload
 
 
@@ -21,6 +21,60 @@ def project(tmp_path, monkeypatch):
     with patch.object(PackageDeploy, "check_require_package"):
         return PackageDeploy(["--project-dir", root.name, "--skip-git-status-check",
                               "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy"])
+
+
+@pytest.mark.parametrize("missing", ["demo", "demo/sub", "demo/sub/leaf"])
+def test_cython_requires_package_inits_before_release(tmp_path, caplog, missing):
+    src = tmp_path / "src"
+    (src / "demo/sub/leaf").mkdir(parents=True)
+    (src / "demo/sub/leaf/module.py").touch()
+    for package in ("demo", "demo/sub", "demo/sub/leaf"):
+        if package != missing:
+            (src / package / "__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        "[tool.setuptools.packages.find]\nwhere = ['src']\n"
+    )
+    with (
+        patch.object(PackageDeploy, "check_require_package"),
+        patch.object(PackageDeploy, "get_twine_upload_info") as credentials,
+        patch("pkg_deploy.deploy.VersionManager.bump_version") as bump,
+        pytest.raises(SystemExit) as error,
+    ):
+        main(["--project-dir", str(tmp_path), "-rn", "pypi", "-c"])
+    assert error.value.code == 1
+    assert str(src / missing / "__init__.py") in caplog.text
+    credentials.assert_not_called()
+    bump.assert_not_called()
+
+
+@pytest.mark.parametrize("root", ["src", "custom/path"])
+def test_cython_skips_source_root_and_data_directories(tmp_path, root):
+    src = tmp_path / root
+    (src / "demo/data").mkdir(parents=True)
+    (src / "helper.py").touch()
+    (src / "demo/__init__.py").touch()
+    (src / "demo/module.py").touch()
+    (src / "demo/data/file.yaml").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        f"[tool.setuptools.packages.find]\nwhere = ['{root}']\n"
+    )
+    args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
+    with patch.object(PackageDeploy, "check_require_package"):
+        PackageDeploy([*args, "-c", "-m", "-cbw", "3.12"])
+
+
+def test_flat_package_without_init_only_fails_for_cython(tmp_path, caplog):
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo/module.py").touch()
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
+    args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
+    with patch.object(PackageDeploy, "check_require_package"):
+        PackageDeploy(args)
+        with pytest.raises(SystemExit):
+            PackageDeploy([*args, "--cython"])
+    assert str(tmp_path / "demo/__init__.py") in caplog.text
 
 
 def test_git_paths_from_parent_directory(project, tmp_path):

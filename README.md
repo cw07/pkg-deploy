@@ -156,6 +156,10 @@ resolved directory contains an `__init__.py`: if it does, it is the package itse
 is treated as the source root; otherwise it is a container such as `src/`. The resolved directory
 must be inside the project directory.
 
+With `--cython` (`-c`), every package directory on the path to a `.py` file must contain
+`__init__.py`. For example, `src/demo/sub/module.py` requires `demo/__init__.py` and
+`demo/sub/__init__.py`, but not `src/__init__.py`. The check runs before the version bump.
+
 > **⚠️ Important**: When package directory is configured in multiple places within `pyproject.toml` (such as both `tool.setuptools.packages.find.where` and `tool.setuptools.package-dir`), all configurations must point to the same directory. If they differ, `pkg-deploy` will raise a `ValueError` with the message "Package directory from toml are not the same".
 
 ### .pypirc Configuration
