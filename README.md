@@ -53,8 +53,9 @@ my-package/                         my-package/
 ```
 
 For a src layout, declare `where = ["src"]` under `[tool.setuptools.packages.find]` in
-`pyproject.toml` (see [Source Root](#source-root)). Without a configured source root,
-`pkg-deploy` expects a flat package matching the project name (`my-package` → `my_package/`).
+`pyproject.toml` (see [Source Root](#source-root)). For a flat layout, `pkg-deploy` uses
+explicit `packages` or `include` settings first, otherwise it looks for a package matching
+the project name (`my-package` → `my_package/`).
 
 #### Running the Deployment
 
@@ -131,8 +132,8 @@ search = '__version__ = "{current_version}"'
 replace = '__version__ = "{new_version}"'
 ```
 
-For the flat layout, drop the two `[tool.setuptools*]` tables (setuptools finds the package on
-its own) and use `filename = "your_package/__init__.py"` in the bumpversion entry.
+For a flat layout, omit the `src` paths above and update the bumpversion filename
+to point to your package, e.g. `your_package/__init__.py`.
 
 ### Source Root
 
@@ -153,10 +154,19 @@ packages, not to `lib/demo/`. Only one source root is supported, and it must exi
 the project. An explicit list such as `packages = ["demo", "demo.sub"]` names packages,
 not a source root.
 
-If neither setting supplies a source root, it defaults to `.`. For this flat layout,
-`[project].name = "my-package"` requires a directory named `my_package/` next to
-`pyproject.toml`. If it is missing, deployment stops before asking for credentials or
-updating the version. The tool does not guess a `src/` layout.
+If neither setting supplies a source root, it defaults to `.` (flat layout).
+An explicit `[tool.setuptools]` package list such as `packages = ["other", "other.sub"]`
+takes precedence over the project name. Alternatively, select packages by pattern:
+
+```toml
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["other", "other.*"]
+```
+
+Only when neither `packages` nor `include` is specified does `pkg-deploy` look for
+`my_package/` next to `pyproject.toml` for a project named `my-package`. An explicit
+selection that matches no packages fails without falling back to the project name.
 
 Both standard and Cython builds stop before requesting credentials if no Python package
 is found in HEAD. An empty source root, data files alone, or a loose module such as
@@ -165,9 +175,8 @@ is found in HEAD. An empty source root, data files alone, or a loose module such
 With `--cython` (`-c`), every package directory on the path to a `.py` file must contain
 `__init__.py`. For example, `src/demo/sub/module.py` requires `demo/__init__.py` and
 `demo/sub/__init__.py`, but not `src/__init__.py`. The check runs before the version bump.
-For flat layouts, the generated Cython build includes only the project package and
-its subpackages. Sibling directories such as `tests/` are excluded even if they
-contain `__init__.py`.
+For flat layouts, the generated Cython build includes only selected packages.
+Sibling directories such as `tests/` are excluded unless explicitly selected.
 
 
 ### .pypirc Configuration

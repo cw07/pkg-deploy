@@ -178,6 +178,7 @@ class PackageDeploy:
         find = settings.get("find", {}) if isinstance(settings, dict) else {}
         include = settings if isinstance(settings, list) else find.get("include")
         explicit_flat = source_root == "." and include is not None
+        scan_dir = root
         if source_root == "." and include is None:
             scan_dir = project_dir / package_name.replace("-", "_")
             if scan_dir.parent != project_dir or not scan_dir.is_dir():
@@ -205,7 +206,7 @@ class PackageDeploy:
             if explicit_flat:
                 sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
             else:
-                sources = (scan_dir if source_root == "." else root).rglob("*.py")
+                sources = scan_dir.rglob("*.py")
             self.check_cython_packages(sources, root)
         if not packages:
             raise ValueError(
