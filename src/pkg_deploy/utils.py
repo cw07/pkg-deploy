@@ -1,12 +1,8 @@
-import os
 import re
-import sys
-import shutil
 import tomlkit
 import logging
 import getpass
 import argparse
-import subprocess
 import configparser
 from pathlib import Path
 from typing import Optional, Tuple
@@ -14,33 +10,6 @@ from tomlkit.toml_document import TOMLDocument
 
 
 logger = logging.getLogger(__name__)
-
-
-def is_uv_venv() -> bool:
-    """Detect if the current virtual environment was created by uv (supports versioned marker)."""
-    if not hasattr(sys, 'prefix') or not sys.prefix:
-        return False
-    pyvenv_cfg = Path(sys.prefix) / "pyvenv.cfg"
-    if not pyvenv_cfg.exists():
-        return False
-    try:
-        with open(pyvenv_cfg, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.lower().startswith("uv ="):
-                    logger.info("Detected uv-managed Python.")
-                    return True
-    except Exception:
-        pass
-    return False
-
-def setup_uv_compatibility():
-    if is_uv_venv():
-        logger.info("Setting PIP_USE_VIRTUALENV=1 for build compatibility.")
-        os.environ["PIP_USE_VIRTUALENV"] = "1"
-        return True
-    else:
-        return False
 
 
 def get_credentials(username: Optional[str] = None,
@@ -133,52 +102,6 @@ def get_pypirc_info() -> dict:
 
     pypirc_info['repositories'] = repositories
     return pypirc_info
-
-def ensure_uv_installed():
-    """Check if 'uv' is available, and install it if not."""
-    if shutil.which("uv"):
-        logger.info("uv is already installed and available in PATH.")
-        return
-
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "uv", "--version"],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        logger.info(f"uv is installed as a module: {result.stdout.strip()}")
-        return
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pass  # uv not available as module either
-
-    logger.info("uv not found. Installing uv via pip...")
-    try:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "uv"],
-            check=True,
-            capture_output=True,
-            text=True
-        )
-        logger.info("uv installed successfully.")
-    except subprocess.CalledProcessError as e:
-        logger.error(f"Failed to install uv: {e.stderr}")
-        raise RuntimeError(
-            "Failed to install uv automatically. Please install it manually:\n"
-            "  pip install uv\n"
-            "Or download from: https://github.com/astral-sh/uv/releases"
-        ) from e
-
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "uv", "--version"],
-            capture_output=True,
-            text=True,
-            check=True
-        )
-        logger.info(f"uv version: {result.stdout.strip()}")
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError("uv installed but failed to run.") from e
 
 
 def load_config(pyproject_path: Path) -> TOMLDocument:

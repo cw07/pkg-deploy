@@ -14,7 +14,6 @@ Modern Python Package Deployment Tool
 - **Source Leak Check**: Cython wheels are rejected before upload if any `.py` or intermediate C source slipped in
 - **Multiple Repository Support**: Deploy to PyPI, private Nexus repositories, and custom package indexes
 - **Git Integration**: Automatic tagging and commit management
-- **Environment Detection**: Native support for both pip and uv virtual environments
 - **Dry Run Mode**: Build the wheel without publishing it, bumping the version, or touching Git
 - **Interactive Authentication**: Secure credential input with API token support
 - **Automatic Cleanup**: Clean removal of build artifacts after deployment
@@ -366,17 +365,12 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 
 ## Environment Support
 
-### UV Virtual Environments
+Standard and Cython builds run `python -m build --wheel` with the Python interpreter
+running `pkg-deploy`, regardless of how the environment was created. Use
+`--cibuildwheel` (`-cbw`) to build for multiple Python versions instead.
 
-`pkg-deploy` detects a uv-managed environment by looking for a `uv = ...` marker in the
-`pyvenv.cfg` of the active interpreter. When it finds one it builds with `uv build --wheel`
-(installing `uv` first if it is missing); otherwise it falls back to `python -m build --wheel`.
-Passing `--cibuildwheel` overrides both and runs `cibuildwheel` instead.
-
-Either way the build runs in an isolated environment that installs your
-`[build-system].requires` fresh, so that is where build-time pins such as `Cython>=3.2` take
-effect. Note that uv caches resolutions — run `uv cache clean` if you need to be certain you
-picked up the newest matching release.
+Declare build-time dependencies such as `Cython>=3.2` in `[build-system].requires`
+so they are available in the isolated build environment.
 
 ## Security Considerations
 

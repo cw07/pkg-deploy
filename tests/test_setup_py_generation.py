@@ -42,7 +42,6 @@ def _config(tmp_path: Path) -> DeployConfig:
         use_cython=True,
         use_cibuildwheel=False,
         use_minifier=False,
-        is_uv_venv=False,
         repository_name="pypi",
     )
 

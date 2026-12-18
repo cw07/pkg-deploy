@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from tomlkit.toml_document import TOMLDocument
 
-from .utils import save_config, ensure_uv_installed
+from .utils import save_config
 
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,6 @@ class DeployConfig:
     use_cython: bool
     use_cibuildwheel: bool
     use_minifier: bool
-    is_uv_venv: bool
     repository_name: str
     repository_url: Optional[str] = None
     username: Optional[str] = None
@@ -69,13 +68,8 @@ class BuildStrategy(ABC):
     @staticmethod
     def build_cmd(config: DeployConfig):
         if config.use_cibuildwheel:
-            cmd = [sys.executable, "-m", "cibuildwheel", "--output-dir", "dist"]
-        elif config.is_uv_venv:
-            ensure_uv_installed()
-            cmd = ["uv", "build", "--wheel"]
-        else:
-            cmd = [sys.executable, "-m", "build", "--wheel"]
-        return cmd
+            return [sys.executable, "-m", "cibuildwheel", "--output-dir", "dist"]
+        return [sys.executable, "-m", "build", "--wheel"]
 
     @classmethod
     def check_cibuildwheel_versions(cls, config: DeployConfig) -> bool:

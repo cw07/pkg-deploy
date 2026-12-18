@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from pkg_deploy.version_management import VersionManager
 
 @pytest.mark.parametrize("args, enabled, build", [
     ([], False, "cp311-*"),
+    (["-c", "-m"], False, "cp311-*"),
     (["--cibuildwheel"], True, "cp311-*"),
     (["-cbw"], True, "cp311-*"),
     (["--cibuildwheel", "3.12"], True, "cp312-*"),
@@ -26,6 +28,10 @@ def test_cibuildwheel_targets(monkeypatch, args, enabled, build):
         "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy",
     ]).config
     assert config.use_cibuildwheel is enabled
+    if enabled:
+        assert BuildStrategy.build_cmd(config) == [sys.executable, "-m", "cibuildwheel", "--output-dir", "dist"]
+    else:
+        assert BuildStrategy.build_cmd(config) == [sys.executable, "-m", "build", "--wheel"]
     env = BuildStrategy.build_env(config)
     assert env["CIBW_BUILD"] == build
     assert env["CIBW_ARCHS"] == "native"

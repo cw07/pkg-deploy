@@ -12,7 +12,7 @@ from .upload import Upload, TwineUpload
 from .version_management import VersionManager
 from .build import BuildStrategy, DeployConfig, CythonBuildStrategy, StandardBuildStrategy, resolve_source_root
 from .utils import (
-    get_pypirc_info, get_credentials, is_uv_venv, load_config, validate_python_version_arg, validate_version_arg,
+    get_pypirc_info, get_credentials, load_config, validate_python_version_arg, validate_version_arg,
 )
 
 
@@ -200,7 +200,6 @@ class PackageDeploy:
             use_cibuildwheel=self.args.cibuildwheel is not None,
             cibuildwheel_versions=self.args.cibuildwheel,
             use_minifier=self.args.minify,
-            is_uv_venv=is_uv_venv(),
             repository_name=self.args.repository_name,
             repository_url=url,
             username=username,
