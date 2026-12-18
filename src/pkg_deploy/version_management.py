@@ -16,8 +16,7 @@ class VersionManager:
     def __init__(self, pyproject_path: Path, toml_config: TOMLDocument):
         self.pyproject_path = pyproject_path
         self.toml_config = toml_config
-        # Record each path before writing so rollback includes a partially written file.
-        # In dry-run mode the same list is used for the Git preview.
+        # Files for the release commit or the dry-run Git preview.
         self.touched_files = []
 
     def get_current_version(self) -> str:
@@ -86,7 +85,7 @@ class VersionManager:
         self.update_bumpversion_files(current_version, new_version, dry_run)
 
         if not dry_run:
-            logger.info(f"Version bumped from {current_version} to {new_version}")
+            logger.info("Version bumped from %s to %s in %s", current_version, new_version, self.pyproject_path)
         return new_version
 
     def update_bumpversion_files(self, current_version: str, new_version: str, dry_run: bool = False) -> None:
@@ -107,7 +106,10 @@ class VersionManager:
             replace = file_config.get('replace', '{new_version}')
 
             # Entries are relative to the project, not to wherever pkg-deploy was launched.
-            file_path = self.pyproject_path.parent / filename
+            root = self.pyproject_path.parent
+            file_path = (root / filename).resolve()
+            if not file_path.is_relative_to(root.resolve()):
+                raise ValueError(f"Version file must be inside the project directory: {filename}")
             if not file_path.exists():
                 logger.warning(f"File {filename} not found, skipping.")
                 continue

@@ -28,7 +28,7 @@ def project(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("repo", [["-rn", "pypi"], ["-rn", "private"], ["-ru", "https://example.invalid/"]])
 @pytest.mark.parametrize("discard", [[], ["--discard-version-bump"]])
-def test_dry_run_skips_credentials_and_git(project, repo, discard, tmp_path, caplog):
+def test_dry_run_skips_credentials_and_git_writes(git_project, repo, discard, tmp_path, caplog):
     caplog.set_level("INFO")
 
     def build(config, toml):
@@ -39,16 +39,18 @@ def test_dry_run_skips_credentials_and_git(project, repo, discard, tmp_path, cap
 
     pyproject = tmp_path / "pyproject.toml"
     original = pyproject.read_bytes()
-    with patch.object(PackageDeploy, "get_twine_upload_info") as credentials:
-        deploy = PackageDeploy([*project, "--dry-run", *repo, *discard])
+    deploy = PackageDeploy([*git_project, "--dry-run", *repo, *discard])
+    with (
+        patch.object(PackageDeploy, "get_twine_upload_info") as credentials,
+        patch.object(StandardBuildStrategy, "build", side_effect=build) as builder,
+        patch("pkg_deploy.upload.subprocess") as twine,
+    ):
+        assert deploy.deploy()
         credentials.assert_not_called()
-    assert deploy.config.username is deploy.config.password is None
-    with patch.object(StandardBuildStrategy, "build", side_effect=build), patch.object(deploy, "git_roll_back") as rollback:
-        with patch("subprocess.run") as run, patch("subprocess.check_output") as git:
-            assert deploy.deploy()
-            run.assert_not_called()
-            git.assert_not_called()
-        rollback.assert_not_called()
+        twine.run.assert_not_called()
+    config = builder.call_args.args[0]
+    assert config.username is config.password is None
+    assert config.project_dir != tmp_path and not config.project_dir.exists()
     assert "DRY RUN: Would bump version to: 1.0.1" in caplog.messages
     assert "Version bumped from" not in caplog.text
     assert pyproject.read_bytes() == original
@@ -56,13 +58,14 @@ def test_dry_run_skips_credentials_and_git(project, repo, discard, tmp_path, cap
 
 
 @pytest.mark.parametrize("outcome", [False, RuntimeError("build failed"), True])
-def test_failed_dry_run_never_rolls_back(project, outcome):
+def test_failed_dry_run_leaves_local_changes(git_project, tmp_path, outcome):
     # Returning True without producing a wheel fails the upload preview.
-    deploy = PackageDeploy([*project, "-ru", "https://example.invalid/", "--dry-run"])
-    with patch.object(StandardBuildStrategy, "build", side_effect=[outcome]):
-        with patch.object(deploy, "git_roll_back") as rollback:
-            assert not deploy.deploy()
-            rollback.assert_not_called()
+    (tmp_path / "pyproject.toml").write_text("# uncommitted")
+    deploy = PackageDeploy([*git_project, "-ru", "https://example.invalid/", "--dry-run"])
+    with patch.object(StandardBuildStrategy, "build", side_effect=[outcome]) as build:
+        assert not deploy.deploy()
+    build.assert_called_once()
+    assert (tmp_path / "pyproject.toml").read_text() == "# uncommitted"
 
 
 @pytest.mark.parametrize("repo, args, expected", [
@@ -71,7 +74,7 @@ def test_failed_dry_run_never_rolls_back(project, outcome):
     ("private", ["-p", "cli-pass"], ("file-user", "cli-pass")),
     ("pypi", ["-p", "cli-pass"], ("__token__", "cli-pass")),
 ])
-def test_named_repository_credential_priority(project, repo, args, expected):
+def test_named_repository_credential_priority(project, tmp_path, repo, args, expected):
     entry = {"password": "file-pass"}
     if repo == "private":
         entry.update(repository="https://example.invalid/", username="file-user")
@@ -80,20 +83,20 @@ def test_named_repository_credential_priority(project, repo, args, expected):
         patch("builtins.input") as username,
         patch("getpass.getpass") as password,
     ):
-        config = PackageDeploy([*project, "-rn", repo, *args]).config
+        config, _ = PackageDeploy([*project, "-rn", repo, *args]).load_project(tmp_path)
     assert (config.username, config.password) == expected
     username.assert_not_called()
     password.assert_not_called()
 
 
-def test_named_repository_prompts_only_for_missing_password(project):
+def test_named_repository_prompts_only_for_missing_password(project, tmp_path):
     entry = {"repository": "https://example.invalid/"}
     with (
         patch("pkg_deploy.deploy.get_pypirc_info", return_value={"repositories": {"private": entry}}),
         patch("builtins.input") as username,
         patch("getpass.getpass", return_value="prompted") as password,
     ):
-        config = PackageDeploy([*project, "-rn", "private", "-u", "cli-user"]).config
+        config, _ = PackageDeploy([*project, "-rn", "private", "-u", "cli-user"]).load_project(tmp_path)
     assert (config.username, config.password) == ("cli-user", "prompted")
     username.assert_not_called()
     password.assert_called_once()
@@ -104,38 +107,27 @@ def test_pypirc_password_preserves_percent_signs(project, tmp_path):
         "[private]\nrepository = https://example.invalid/\nusername = demo\npassword = abc%123%%\n"
     )
     with patch("pkg_deploy.utils.Path.home", return_value=tmp_path):
-        deploy = PackageDeploy([*project, "-rn", "private"])
-    assert deploy.config.password == "abc%123%%"
-
-
-def test_real_upload_still_discards_bump_when_requested(project):
-    deploy = PackageDeploy([*project, "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy",
-                            "--discard-version-bump"])
-    with patch.object(StandardBuildStrategy, "build", return_value=True), patch.object(TwineUpload, "upload", return_value=True):
-        with patch.object(deploy, "git_roll_back") as rollback, patch.object(deploy, "git_push") as push:
-            assert deploy.deploy()
-            rollback.assert_called_once_with(deploy.config.project_dir, [deploy.config.pyproject_path])
-            push.assert_not_called()
+        config, _ = PackageDeploy([*project, "-rn", "private"]).load_project(tmp_path)
+    assert config.password == "abc%123%%"
 
 
 @pytest.mark.parametrize("repository, expected", [
     ("https://configured.invalid/upload/", "https://configured.invalid/upload/"),
     (None, "https://upload.pypi.org/legacy/"),
 ])
-def test_pypi_upload_pins_url_despite_twine_environment(project, monkeypatch, repository, expected):
+def test_pypi_upload_pins_url_despite_twine_environment(project, monkeypatch, tmp_path, repository, expected):
     monkeypatch.setenv("TWINE_REPOSITORY_URL", "https://env.invalid/upload/")
     with (
         patch("pkg_deploy.deploy.get_pypirc_info") as pypirc,
         patch("pkg_deploy.deploy.get_credentials", return_value=("__token__", "dummy")),
-        patch.object(TwineUpload, "get_wheel_files", return_value=["demo.whl"]),
         patch("pkg_deploy.upload.subprocess.run") as run,
     ):
         if repository:
             pypirc.return_value = {"repositories": {"pypi": {"repository": repository, "password": "dummy"}}}
         else:
             pypirc.side_effect = FileNotFoundError
-        config = PackageDeploy([*project, "-rn", "pypi"]).config
+        config, _ = PackageDeploy([*project, "-rn", "pypi"]).load_project(tmp_path)
         run.return_value.returncode = 0
-        assert TwineUpload().upload(config, config.project_dir / "dist")
+        assert TwineUpload().upload(config, [tmp_path / "dist/demo.whl"])
     cmd = run.call_args.args[0]
     assert cmd[cmd.index("--repository-url") + 1] == expected

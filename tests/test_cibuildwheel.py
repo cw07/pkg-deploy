@@ -23,10 +23,11 @@ def test_cibuildwheel_targets(monkeypatch, args, enabled, build):
     monkeypatch.setenv("CIBW_BUILD", "cp311-*")
     monkeypatch.setenv("CIBW_ARCHS", "native")
     monkeypatch.setattr(PackageDeploy, "check_require_package", lambda self, cython: None)
-    config = PackageDeploy([
-        *args, "--project-dir", str(Path(__file__).resolve().parents[1]),
+    root = Path(__file__).resolve().parents[1]
+    config, _ = PackageDeploy([
+        *args, "--project-dir", str(root),
         "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy",
-    ]).config
+    ]).load_project(root)
     assert config.use_cibuildwheel is enabled
     if enabled:
         assert BuildStrategy.build_cmd(config) == [sys.executable, "-m", "cibuildwheel", "--output-dir", "dist"]
@@ -61,17 +62,20 @@ def test_invalid_cibuildwheel_args(args):
     (0, "", "Python 3.12, 3.13"),
     (1, "", "invalid config"),
 ])
-def test_missing_targets_abort_before_version_bump(tmp_path, caplog, code, identifiers, error_message):
-    (tmp_path / "demo").mkdir()
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
+def test_missing_targets_abort_before_version_bump(git_project, tmp_path, caplog, code, identifiers, error_message):
     args = [
-        "--project-dir", str(tmp_path), "--skip-git-status-check", "-cbw", "3.12", "3.13",
+        *git_project, "-cbw", "3.12", "3.13",
         "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy",
     ]
-    result = subprocess.CompletedProcess([], code, identifiers, "invalid config" if code else "")
-    with patch.object(PackageDeploy, "check_require_package"), patch.object(VersionManager, "bump_version") as bump:
-        with patch("pkg_deploy.build.subprocess.run", return_value=result), pytest.raises(SystemExit) as error:
-            main(args)
+    with (
+        patch.object(VersionManager, "bump_version") as bump,
+        patch("pkg_deploy.build.subprocess") as preview,
+        pytest.raises(SystemExit) as error,
+    ):
+        preview.run.return_value = subprocess.CompletedProcess([], code, identifiers, "invalid config" if code else "")
+        main(args)
     assert error.value.code == 1
     assert error_message in caplog.text
+    stage = preview.run.call_args.kwargs["cwd"]
+    assert stage != tmp_path and not stage.exists()
     bump.assert_not_called()

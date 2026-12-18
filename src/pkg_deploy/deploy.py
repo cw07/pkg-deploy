@@ -1,10 +1,12 @@
 import sys
 import shutil
+import tarfile
 import zipfile
 import logging
 import argparse
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from tomlkit import TOMLDocument
 
 from .upload import Upload, TwineUpload
@@ -120,32 +122,28 @@ def parse_args(args):
     parser.add_argument(
         "--discard-version-bump",
         action="store_true",
-        help="Leave the repository untouched: no bump commit, no tag, no push, and the version "
-             "bump written to pyproject.toml is reverted after a successful upload. The published "
-             "version therefore is not recorded anywhere in the repo, so the next deploy resolves "
-             "to that same version again - pass --new-version to avoid the upload clashing. "
+        help="Publish without updating local version files, committing, tagging or pushing. "
              "Ignored during --dry-run."
     )
 
     parser.add_argument(
         "--skip-git-status-check",
         action="store_true",
-        help="Skip git status check before deployment"
+        help="Skip the clean-tree check. Only committed files from HEAD are built."
     )
 
     parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Build the wheel and preview the upload without reading upload credentials, "
-             "publishing, bumping the version, or changing Git. dist/ and build/ are still cleaned up "
-             "(add --keep-dist to inspect the wheel)"
+             "publishing, bumping the version, or changing Git (add --keep-dist to inspect the wheel)"
     )
 
     parser.add_argument(
         "--keep-dist",
         action="store_true",
         help="Leave dist/ in place after the run instead of deleting it, so the built wheel can "
-             "be inspected or reused. dist/ is always emptied before the next build"
+             "be inspected or reused. New validated wheels replace the previous dist/."
     )
 
     parser.add_argument(
@@ -167,38 +165,32 @@ def parse_args(args):
 class PackageDeploy:
     def __init__(self, argv=None):
         self.args = parse_args(sys.argv[1:] if argv is None else argv)
-        if not (self.args.project_dir / "pyproject.toml").exists():
-            raise ValueError(f"pyproject.toml not found under project directory: {self.args.project_dir}")
-        else:
-            pyproject_path = self.args.project_dir / "pyproject.toml"
-
         if self.args.verbose:
             logging.getLogger().setLevel(logging.DEBUG)
 
-        setup_path = self.args.project_dir / "setup.py"
-        self.setup_file_exist = setup_path.exists()
-        if self.args.minify and self.setup_file_exist:
+    def load_project(self, project_dir: Path) -> tuple[DeployConfig, TOMLDocument]:
+        pyproject_path = project_dir / "pyproject.toml"
+        toml_config = load_config(pyproject_path)
+        setup_path = project_dir / "setup.py"
+        if self.args.minify and setup_path.exists():
             logger.error("--minify/-m requires a generated setup.py, but %s already exists. "
                          "Drop -m or move the existing setup.py out of the project.", setup_path)
             raise SystemExit(1)
 
         self.check_require_package(self.args.cython)
-
-        toml_config = load_config(pyproject_path)
-        package_dir = self.resolve_package_dir(toml_config)
-        source_root = resolve_source_root(self.args.project_dir, package_dir)
+        package_dir = self.resolve_package_dir(project_dir, toml_config)
+        source_root = resolve_source_root(project_dir, package_dir)
         if self.args.cython:
-            self.check_cython_packages(package_dir.resolve(), toml_config["project"]["name"])
+            self.check_cython_packages(project_dir, package_dir.resolve(), toml_config["project"]["name"])
 
         if self.args.dry_run:
             url, username, password = self.args.repository_url, None, None
         else:
             url, username, password = self.get_twine_upload_info()
 
-        self.version_manager = VersionManager(pyproject_path, toml_config)
-        self.config = DeployConfig(
+        config = DeployConfig(
             package_name=toml_config["project"]["name"],
-            project_dir=self.args.project_dir,
+            project_dir=project_dir,
             package_dir=package_dir,
             source_root=source_root,
             pyproject_path=pyproject_path,
@@ -206,7 +198,6 @@ class PackageDeploy:
             new_version=self.args.new_version,
             use_cython=self.args.cython,
             use_cibuildwheel=self.args.cibuildwheel is not None,
-            cibuildwheel_versions=self.args.cibuildwheel,
             use_minifier=self.args.minify,
             repository_name=self.args.repository_name,
             repository_url=url,
@@ -214,133 +205,117 @@ class PackageDeploy:
             password=password,
             dry_run=self.args.dry_run,
             keep_dist=self.args.keep_dist,
+            cibuildwheel_versions=self.args.cibuildwheel,
         )
+        return config, toml_config
+
+    def archive_head(self, tmp_dir: Path) -> Path:
+        archive = tmp_dir / "head.tar"
+        project = tmp_dir / "project"
+        subprocess.run(
+            ["git", "archive", "--format=tar", "--output", str(archive), "HEAD"],
+            cwd=self.args.project_dir, check=True,
+        )
+        project.mkdir()
+        with tarfile.open(archive) as source:
+            if hasattr(tarfile, "data_filter"):
+                source.extractall(project, filter="data")
+            else:
+                # Python 3.11 before extraction filters: only allow ordinary files inside the snapshot.
+                for member in source:
+                    target = (project / member.name).resolve()
+                    if not target.is_relative_to(project) or not (member.isfile() or member.isdir()):
+                        raise ValueError(f"Unsupported Git archive entry: {member.name}")
+                source.extractall(project)
+        # Even tracked build artifacts must not be mistaken for this run's output.
+        for name in ("build", "dist"):
+            path = project / name
+            if path.exists():
+                shutil.rmtree(path)
+        return project
 
     def deploy(self):
-        logger.info("=== Deployment Configuration ===")
-        for field, value in vars(self.config).items():
-            if field == "password":
-                logger.info(f"{field}: ***MASKED***")
-            else:
-                logger.info(f"{field}: {value}")
-        logger.info("=================================")
-        
-        if self.config.dry_run:
-            logger.info("DRY RUN: Starting deployment simulation")
+        project_dir = self.args.project_dir
+        dist_dir = project_dir / "dist"
+        if self.args.skip_git_status_check:
+            logger.warning("Git status check skipped. Building from HEAD. Uncommitted changes are excluded from the build.")
         else:
-            logger.info(f"Starting deployment")
-
-        if not self.args.skip_git_status_check:
             self.check_git_status()
 
-        if not BuildStrategy.check_cibuildwheel_versions(self.config):
-            return False
-
-        # Stale wheels or build/lib modules can end up in the next release.
-        for leftover in ("dist", "build"):
-            path = self.config.project_dir / leftover
-            try:
-                if path.exists():
-                    shutil.rmtree(path)
-                    logger.info("Removed leftover %s before building", path)
-            except OSError as exc:
-                logger.error("Cannot clean %s before building: %s", path, exc)
-                return False
-
-        # None: no upload attempted. False: Twine may have published some files.
-        uploaded = None
         try:
-            new_version = self.version_manager.bump_version(
-                version_type=self.config.version_type,
-                new_version=self.config.new_version,
-                dry_run=self.config.dry_run
-            )
-            if self.config.dry_run:
-                logger.info(f"DRY RUN: Would bump version to: {new_version}")
-            else:
-                logger.info(f"New version: {new_version}")
+            with TemporaryDirectory(prefix=f"pkg-deploy-{project_dir.name}-") as tmp:
+                snapshot = self.archive_head(Path(tmp).resolve())
+                config, toml_config = self.load_project(snapshot)
+                logger.info("Building %s from HEAD in %s", config.package_name, snapshot)
+                for field, value in vars(config).items():
+                    logger.info("%s: %s", field, "***MASKED***" if field == "password" else value)
+                if not BuildStrategy.check_cibuildwheel_versions(config):
+                    return False
 
-            if self.config.use_cython:
-                build_strategy = CythonBuildStrategy()
-            else:
-                build_strategy = StandardBuildStrategy()
+                version = VersionManager(config.pyproject_path, toml_config)
+                new_version = version.bump_version(config.version_type, config.new_version, dry_run=config.dry_run)
+                if config.dry_run:
+                    logger.info("DRY RUN: Would bump version to: %s", new_version)
 
-            try:
-                built = build_strategy.build(self.config, self.version_manager.toml_config)
-                if built:
-                    dist_dir = self.config.project_dir / "dist"
-                    if self.config.use_cython:
-                        self.check_wheel_no_source_leak(dist_dir)
-                    upload_strategy = self.get_upload_strategy(self.config)
-                    uploaded = upload_strategy.upload(self.config, dist_dir)
-                    if uploaded is False and not self.config.dry_run:
-                        target = self.config.repository_name or self.config.repository_url
-                        logger.error(
-                            f"Upload incomplete: {self.config.package_name} {new_version} may be partially "
-                            f"published to {target}. Version bump and wheels in {dist_dir} retained. "
-                            "No Git commit, tag or push. Check the remote repository and upload only "
-                            "missing wheels from dist/. Do not rerun deploy: it clears dist/."
-                        )
-                        return False
-            finally:
-                self.cleanup_build_files(preserve_dist=uploaded is False and not self.config.dry_run)
+                strategy = CythonBuildStrategy() if config.use_cython else StandardBuildStrategy()
+                if not strategy.build(config, toml_config):
+                    return False
+                wheels = TwineUpload.get_wheel_files(config)
+                if config.use_cython:
+                    self.check_wheel_no_source_leak(snapshot / "dist")
 
-            if not uploaded:
-                if not self.config.dry_run:
-                    self.git_roll_back(self.config.project_dir, self.version_manager.touched_files)
-                logger.error("Deploy failed: build failed" if not built else "Deploy failed: upload failed")
-                return False
+                # Replace old artifacts only after all checks on the snapshot have passed.
+                if dist_dir.exists():
+                    shutil.rmtree(dist_dir)
+                dist_dir.mkdir()
+                wheel_files = [dist_dir / name for name in wheels]
+                for wheel in wheel_files:
+                    shutil.copyfile(snapshot / "dist" / wheel.name, wheel)
 
-            if not self.config.dry_run:
-                logger.info(f"Deploy succeeded: {self.config.package_name} {new_version} uploaded")
-
-            if self.args.discard_version_bump and not self.config.dry_run:
-                # Requested behaviour: leave no trace of the release in the repository -
-                # no bump commit, no tag, and the version bump itself is reverted.
-                self.git_roll_back(self.config.project_dir, self.version_manager.touched_files)
-                logger.warning(
-                    f"--discard-version-bump: reverted the version bump, {self.config.pyproject_path.name} "
-                    f"is back at its previous version even though {new_version} was published. "
-                    f"The next deploy will resolve to {new_version} again and fail to upload unless "
-                    f"you pass --new-version explicitly."
-                )
-                return True
-
-            try:
-                self.git_push(
-                    project_dir=self.config.project_dir,
-                    new_version=new_version,
-                    files=self.version_manager.touched_files,
-                    dry_run=self.config.dry_run,
-                )
-            except Exception as ex:
-                logger.error(
-                    f"{self.config.package_name} {new_version} is already published. Do not rerun deploy.\n"
-                    f"Git update failed in {self.config.project_dir}: {ex}\n"
-                    "Check the repository state and finish the remaining Git steps manually."
-                )
-                return True
-
-            logger.info("Deploy completed")
-            return True
-        except Exception as e:
-            if self.config.dry_run:
-                logger.error(f"Dry run failed: {e}", exc_info=True)
-                return False
-            if uploaded is False:
-                logger.error(f"Cleanup failed after unconfirmed upload: {e}. Skipping rollback.", exc_info=True)
-                return False
-            if uploaded:
-                logger.error(
-                    f"{self.config.package_name} {new_version} WAS published, but a later step failed: "
-                    f"{e}. Skipping rollback - fix the repository manually.",
-                    exc_info=True
-                )
-                return True
-            logger.error(f"Deployment failed, rolling back: {e}", exc_info=True)
-            self.git_roll_back(self.config.project_dir, self.version_manager.touched_files)
-            logger.error(f"Deploy failed: {e}")
+            uploaded = self.get_upload_strategy(config).upload(config, wheel_files)
+        except Exception as exc:
+            logger.error("Deployment failed: %s", exc, exc_info=True)
             return False
+
+        if not uploaded:
+            target = config.repository_name or config.repository_url
+            logger.error(
+                f"Upload incomplete: {config.package_name} {new_version} may be partially "
+                f"published to {target}. Wheels retained in {dist_dir}. "
+                "No local version update, Git commit, tag or push. Check the remote repository and "
+                "upload only missing wheels from dist/. Do not rerun deploy: it replaces dist/."
+            )
+            return False
+
+        if not config.keep_dist:
+            try:
+                shutil.rmtree(dist_dir)
+            except OSError as exc:
+                logger.warning("Could not clean %s: %s", dist_dir, exc)
+
+        if config.dry_run:
+            files = [project_dir / path.relative_to(snapshot) for path in version.touched_files]
+            self.git_push(project_dir, new_version, files, dry_run=True)
+            return True
+
+        logger.info("Deploy succeeded: %s %s uploaded", config.package_name, new_version)
+        if self.args.discard_version_bump:
+            logger.info("--discard-version-bump: local version and Git left unchanged.")
+            return True
+
+        # The wheel is already published. Apply the exact version built from HEAD, not a second increment.
+        try:
+            path = project_dir / "pyproject.toml"
+            local = VersionManager(path, load_config(path))
+            local.bump_version(config.version_type, new_version)
+            self.git_push(project_dir, new_version, local.touched_files)
+        except Exception as exc:
+            logger.error(
+                f"{config.package_name} {new_version} is already published. Do not rerun deploy.\n"
+                f"Version or Git update failed in {project_dir}: {exc}\n"
+                "Check the repository state and finish the remaining steps manually."
+            )
+        return True
 
     def get_twine_upload_info(self):
         if not self.args.repository_name:
@@ -402,10 +377,13 @@ class PackageDeploy:
             logger.error(f"Install them with: pip install {' '.join(missing_packages)}")
             raise ValueError("Missing required packages")
 
-    def resolve_package_dir(self, toml_config: TOMLDocument) -> Path:
-        package_dir = self.args.project_dir / toml_config["project"]["name"].replace("-", "_")
+    def resolve_package_dir(self, project_dir: Path, toml_config: TOMLDocument) -> Path:
+        package_dir = project_dir / toml_config["project"]["name"].replace("-", "_")
         if self.args.package_dir is not None:
-            package_dir = self.args.project_dir / self.args.package_dir
+            relative = self.args.package_dir
+            if relative.is_absolute():
+                relative = relative.resolve().relative_to(self.args.project_dir)
+            package_dir = project_dir / relative
         else:
             pkg_dir_candidates = []
             setuptools = toml_config.get("tool", {}).get("setuptools", {})
@@ -429,22 +407,22 @@ class PackageDeploy:
                 raise ValueError(
                     f"Package directory from toml are not the same: {pkg_dir_candidates}. "
                     f"'tool.setuptools.packages.find.where' and 'tool.setuptools.package-dir' "
-                    f"must point at the same directory. Fix {self.args.project_dir / 'pyproject.toml'}, "
+                    f"must point at the same directory. Fix {project_dir / 'pyproject.toml'}, "
                     f"or pass --package-dir to override both."
                 )
             elif len(pkg_dir_candidates) == 0:
                 logger.warning(f"No entry point find, use the default directory: {package_dir}")
             else:
-                package_dir = self.args.project_dir / pkg_dir_candidates[0]
+                package_dir = project_dir / pkg_dir_candidates[0]
 
         if not package_dir.exists():
             raise FileNotFoundError(f"Failed to resolve package directory, directory not found: {package_dir}")
         return package_dir
 
-    def check_cython_packages(self, package_dir: Path, project_name: str):
+    def check_cython_packages(self, project_dir: Path, package_dir: Path, project_name: str):
         # In a flat layout, scan the package, not sibling tests or virtual environments.
-        flat_package = self.args.project_dir / project_name.replace("-", "_")
-        if package_dir == self.args.project_dir:
+        flat_package = project_dir / project_name.replace("-", "_")
+        if package_dir == project_dir:
             package_dir = flat_package
 
         # A configured source root (e.g. src/ or custom/path/) isn't a package.
@@ -507,38 +485,11 @@ class PackageDeploy:
             )
         logger.info(f"Wheel source-leak check passed for: {[w.name for w in wheels]}")
 
-    def cleanup_build_files(self, preserve_dist: bool = False):
-        logger.info('Cleaning build files after deployment')
-        project_dir = Path(self.config.project_dir)
-        # setuptools writes *.egg-info next to the top-level packages, i.e. under source_root.
-        egg_root = project_dir / self.config.source_root
-        # Cython intermediates are generated under build/cython. Never recursively
-        # remove *.c from the package tree because projects may own those sources.
-        directories = [project_dir / 'build']
-        if self.config.keep_dist or preserve_dist:
-            logger.info(f"Keeping {project_dir / 'dist'}")
-        else:
-            directories.append(project_dir / 'dist')
-        for name in {self.config.package_name, self.config.package_name.replace("-", "_")}:
-            directories.append(egg_root / f'{name}.egg-info')
-        for path in directories:
-            try:
-                if path.exists():
-                    shutil.rmtree(path)
-            except OSError as exc:
-                logger.warning("Could not clean %s: %s", path, exc)
-        if not self.setup_file_exist:
-            setup_path = project_dir / "setup.py"
-            try:
-                setup_path.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("Could not remove %s: %s", setup_path, exc)
-
     def check_git_status(self):
         logger.info("Checking git status, --porcelain to make sure git repo is clean")
         result = subprocess.run(
             ["git", "status", "--porcelain"],
-            cwd=self.config.project_dir,
+            cwd=self.args.project_dir,
             capture_output=True,
             text=True
         )
@@ -579,22 +530,6 @@ class PackageDeploy:
             if isinstance(detail, bytes):
                 detail = detail.decode(errors="replace")
             raise RuntimeError(f"{' '.join(ex.cmd)} failed (exit {ex.returncode}): {detail.strip()}") from ex
-
-    @staticmethod
-    def git_roll_back(project_dir: Path, files: list):
-        """Revert the version bump: only the files bump_version() wrote are touched."""
-        if not files:
-            return
-        paths = [str(f) for f in files]
-        try:
-            subprocess.check_output(['git', 'restore', '--staged', '--worktree', '--', *paths],
-                                    stderr=subprocess.STDOUT, cwd=project_dir)
-            logger.info(f"Restored {', '.join(Path(p).name for p in paths)}")
-        except subprocess.CalledProcessError as ex:
-            logger.error(f"Git command failed: {ex.output.decode()}")
-        except Exception as ex:
-            logger.error(f"Unexpected error: {ex}")
-            logger.warning('Failed to roll back changes. Please roll back manually.')
 
     @staticmethod
     def get_upload_strategy(config) -> Upload:

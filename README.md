@@ -23,8 +23,7 @@ Modern Python Package Deployment Tool
 ### Requirements
 
 - Python 3.11 or newer to run `pkg-deploy`
-- `git` 2.23 or newer on `PATH` (the rollback uses `git restore --staged --worktree`; on an older
-  git a failed run still stops correctly, but the version bump has to be reverted by hand)
+- Git on `PATH` and a project committed to `HEAD` (also required for dry runs)
 - Docker, only for `--cibuildwheel` on Linux
 
 ### From PyPI
@@ -72,13 +71,29 @@ pkg-deploy --repository-url https://nexus.example.com/repository/pypi-internal/ 
 # Dry run to test configuration
 pkg-deploy --repository-name pypi --version-type patch --dry-run
 ```
+
+### What gets built and published
+
+All modes, including `-c`, `-cbw` and `--dry-run`, build a temporary snapshot of the project
+from `git archive HEAD`. Commit the files needed for the build first. The snapshot has no
+`.git` directory, uncommitted files, or contents of Git submodules. Git's `export-ignore`
+rules apply. Use `TMPDIR` on Linux to select a writable temporary location if needed.
+
+1. For a real release, set the new version in the snapshot. A dry run builds the current
+   committed version and previews the proposed bump.
+2. Build and match wheels by project name and version. Cython wheels also undergo a source
+   leak check. Only then replace the original project's `dist/` with the selected wheels.
+3. Remove the temporary directory and upload those exact files from `dist/`.
+4. After a confirmed upload, write the published version to the original `pyproject.toml`
+   and configured version files, then commit, tag and push. `--discard-version-bump` skips
+   this entire step. If Git fails after publication, finish the Git steps manually; do not republish.
+
 ## Configuration
 
 ### pyproject.toml
 
-`pyproject.toml` is **required**. `pkg-deploy` refuses to start without one, and it must declare
-`[project].name` and `[project].version` — the version is read from and written back to this file
-only, so a `setup.py` cannot stand in for it.
+The committed `pyproject.toml` must declare `[project].name` and `[project].version`.
+Extra version files configured with `[[tool.bumpversion.file]]` must be inside the project.
 
 Ensure your `pyproject.toml` includes the required project metadata:
 
@@ -122,7 +137,7 @@ its own) and use `filename = "your_package/__init__.py"` in the bumpversion entr
 
 `pkg-deploy` automatically resolves the package directory using the following priority:
 
-1. **Explicit --package-dir**: Relative paths are resolved from `--project-dir`; absolute paths are used as given.
+1. **Explicit --package-dir**: Relative and absolute paths inside `--project-dir` are mapped to the same paths in the snapshot.
 2. **pyproject.toml Configuration**: Automatically parsed from setuptools configuration:
    - `tool.setuptools.packages.find.where` - source directory location
    - `tool.setuptools.package-dir` - package directory mapping
@@ -262,8 +277,8 @@ Without `--minify`, the following rules apply:
 For Cython builds, `pkg-deploy` temporarily adds missing dependencies to
 `[build-system].requires`: `setuptools`, `Cython>=3.3.0`, and, with `--minify`, `python-minifier`.
 Existing declarations are preserved, including any Cython version constraint.
-The build uses `setuptools.build_meta` and then restores the original `[build-system]`
-without undoing the requested version bump.
+The build uses `setuptools.build_meta`. The generated script, build dependencies and
+minified sources stay in the temporary snapshot.
 
 ### Multiple Python Version Builds with cibuildwheel
 
@@ -340,7 +355,7 @@ pkg-deploy --project-dir /path/to/project --repository-name pypi
 # Custom package directory
 pkg-deploy --package-dir /path/to/package --repository-name pypi
 
-# Publish without recording the release in Git (version bump is reverted)
+# Publish without writing the version to the working tree or recording it in Git
 pkg-deploy --repository-name pypi --new-version 1.2.3 --discard-version-bump
 
 # Verbose logging
@@ -368,15 +383,14 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--repository-url, -ru`: Direct upload URL instead of `-rn`. Bypasses `.pypirc` and prompts for missing credentials on real uploads.
 - `--username, -u`: Authentication username (optional if configured in .pypirc)
 - `--password, -p`: Authentication password/token (optional if configured in .pypirc)
-- `--discard-version-bump`: Only applies to real uploads. Revert the version bump after a successful upload, without committing, tagging or pushing. Use `--new-version` on the next release to avoid reusing the published version.
-- `--skip-git-status-check`: Skip Git status validation before deployment
-- `--dry-run`: Build the wheel and preview the upload without reading `.pypirc` or prompting for credentials. Git status is checked by default, but no version bump, upload or Git changes occur, even on failure. `--discard-version-bump` is ignored. Build cleanup still runs; use `--keep-dist` to inspect the wheel.
-- `--keep-dist`: Leave `dist/` in place after the run instead of deleting it, so the built wheel can be inspected or reused (e.g. attached to a release). `dist/` is always emptied before the next build, so a kept wheel is never uploaded twice. If your `.gitignore` does not cover `dist/`, the next run's clean-tree check will point at it
+- `--discard-version-bump`: Publish without changing local versions, committing, tagging or pushing. Use `--new-version` on the next release to avoid reusing a published version.
+- `--skip-git-status-check`: Warn and skip the clean-tree check. Local edits are **not built**, but staged changes and edits to version files can still enter the release commit.
+- `--dry-run`: Build the current HEAD version and preview the upload without reading credentials, publishing or changing Git. `--discard-version-bump` is ignored.
+- `--keep-dist`: Keep the wheels in `dist/` after success or a dry run. Add `dist/` to `.gitignore` if you keep wheels between runs.
 - `--verbose, -V`: Debug logging, including the full output of the build tool (which packages the isolated build environment installed, which modules were cythonized, compiler warnings)
 
-Before bumping the version, `pkg-deploy` clears old `dist/` and `build/` directories.
-If either cannot be removed, deployment stops. Cleanup failures after the build are
-reported as warnings and do not change the upload result.
+A failed build or wheel check leaves the original `dist/` untouched. If the old directory
+cannot be replaced, upload does not start. The original `build/` is never cleaned by the tool.
 
 ## Environment Support
 
@@ -413,9 +427,9 @@ For PyPI, use API tokens instead of passwords:
 **Twine upload failed or was interrupted**
 
 The repository may already contain some or all of the wheels. If Twine reports a failure,
-`pkg-deploy` exits with code 1, keeps the version bump and `dist/` even without `--keep-dist`,
-and skips Git rollback, commit, tag and push. Check the remote release against the retained
-files and upload only missing wheels. Do not rerun deployment: a new build clears `dist/`.
+`pkg-deploy` exits with code 1 and keeps `dist/` even without `--keep-dist`. Local version
+files and Git remain unchanged. Check the remote release against the retained files and
+upload only missing wheels. Do not rerun deployment: newly validated wheels replace `dist/`.
 
 **Git Repository Not Clean**
 ```

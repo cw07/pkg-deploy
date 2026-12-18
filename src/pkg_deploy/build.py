@@ -1,6 +1,5 @@
 import os
 import sys
-import copy
 import logging
 import textwrap
 import subprocess
@@ -153,14 +152,6 @@ class CythonBuildStrategy(BuildStrategy):
         except Exception as e:
             logger.error(f"Cython build error: {e}")
             return False
-        finally:
-            # Always restore. prepare_pyproject_for_cython_build() rewrites pyproject.toml
-            # regardless of dry_run, so skipping this leaves the injected Cython build-system
-            # behind permanently. Restoring keeps the version bump: bump_version() mutates
-            # toml_config in place before the build runs, so this object already carries the
-            # new version and writing it back only drops the Cython scaffolding. Under
-            # dry_run bump_version() leaves it untouched, so the original version is kept.
-            self.restore_pyproject_toml(project_dir=config.project_dir, pre_cython_toml_config=toml_config)
 
     @staticmethod
     def _apply_unix_strip_flags(env: dict):
@@ -188,44 +179,18 @@ class CythonBuildStrategy(BuildStrategy):
 
     @staticmethod
     def prepare_pyproject_for_cython_build(config: DeployConfig, toml_config: TOMLDocument):
-        pyproject_path = config.project_dir / "pyproject.toml"
-        if pyproject_path.exists():
-            new_config = copy.deepcopy(toml_config)
-
-            # Add Cython build dependency
-            if 'build-system' not in new_config:
-                new_config['build-system'] = {}
-
-            if 'requires' not in new_config['build-system']:
-                new_config['build-system']['requires'] = []
-
-            cython_deps = ['setuptools', 'Cython>=3.3.0']
-            if config.use_minifier:
-                cython_deps.append('python-minifier')
-            requires = new_config['build-system']['requires']
-            existing = {canonicalize_name(Requirement(req).name) for req in requires}
-            for dep in cython_deps:
-                if canonicalize_name(Requirement(dep).name) not in existing:
-                    requires.append(dep)
-
-            if 'build-backend' not in new_config['build-system'] or new_config['build-system'][
-                'build-backend'] != 'setuptools.build_meta':
-                new_config['build-system']['build-backend'] = 'setuptools.build_meta'
-            save_config(new_config, pyproject_path)
-
-    @staticmethod
-    def restore_pyproject_toml(project_dir: Path, pre_cython_toml_config: TOMLDocument):
-        """Undo what prepare_pyproject_for_cython_build() wrote.
-
-        pre_cython_toml_config is the document as it stood when the Cython build
-        started - NOT the file's pre-deploy content. bump_version() mutates that same
-        document in place beforehand, so it already carries the new version and writing
-        it back keeps the bump while dropping the injected Cython build-system.
-        """
-        pyproject_path = project_dir / "pyproject.toml"
-        if pre_cython_toml_config:
-            save_config(pre_cython_toml_config, pyproject_path)
-            logger.info("Restored pyproject.toml to its pre-Cython build-system")
+        # This document and file belong to the disposable Git snapshot.
+        build_system = toml_config.setdefault('build-system', {})
+        requires = build_system.setdefault('requires', [])
+        cython_deps = ['setuptools', 'Cython>=3.3.0']
+        if config.use_minifier:
+            cython_deps.append('python-minifier')
+        existing = {canonicalize_name(Requirement(req).name) for req in requires}
+        for dep in cython_deps:
+            if canonicalize_name(Requirement(dep).name) not in existing:
+                requires.append(dep)
+        build_system['build-backend'] = 'setuptools.build_meta'
+        save_config(toml_config, config.pyproject_path)
 
     @staticmethod
     def create_setup_py_for_cython(config: DeployConfig, toml_config: TOMLDocument):

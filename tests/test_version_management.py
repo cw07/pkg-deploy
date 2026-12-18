@@ -23,7 +23,25 @@ def test_bump_preserves_additional_file_newlines(tmp_path, newlines):
     assert path.read_bytes() == original.replace(b"1.0.0", b"1.0.1")
 
 
-def test_failed_write_keeps_all_attempted_files_for_rollback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("absolute", [False, True])
+def test_bump_cannot_modify_files_outside_the_project(tmp_path, absolute):
+    root = tmp_path / "project"
+    root.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("1.0.0")
+    filename = outside.as_posix() if absolute else "../outside.py"
+    config = tomlkit.parse(f"""
+        [project]
+        version = "1.0.0"
+        [[tool.bumpversion.file]]
+        filename = "{filename}"
+    """)
+    with pytest.raises(ValueError, match="inside the project"):
+        VersionManager(root / "pyproject.toml", config).bump_version("patch")
+    assert outside.read_text() == "1.0.0"
+
+
+def test_failed_write_keeps_all_attempted_files(tmp_path, monkeypatch):
     config = tomlkit.parse("""
         [project]
         version = "1.0.0"

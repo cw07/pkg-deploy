@@ -1,24 +1,21 @@
 import shutil
 import subprocess
-import tomllib
+import zipfile
 from unittest.mock import patch
 
 import pytest
 
 from pkg_deploy.build import StandardBuildStrategy
 from pkg_deploy.deploy import PackageDeploy, main
+from pkg_deploy.upload import TwineUpload
 
 
 WHEELS = ["demo-1.0.1-cp312-cp312-win_amd64.whl", "demo-1.0.1-cp313-cp313-win_amd64.whl"]
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
-    (tmp_path / "demo").mkdir()
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
-    monkeypatch.setattr(PackageDeploy, "check_require_package", lambda self, cython: None)
-    return ["--project-dir", str(tmp_path), "--skip-git-status-check",
-            "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy"]
+def project(git_project):
+    return [*git_project, "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy"]
 
 
 def build_wheels(config, toml):
@@ -37,91 +34,124 @@ def build_wheels(config, toml):
 ])
 @pytest.mark.parametrize("discard", [[], ["--discard-version-bump"]])
 def test_unconfirmed_upload_preserves_release(project, tmp_path, caplog, outcome, discard):
+    original = (tmp_path / "pyproject.toml").read_bytes()
     with (
         patch.object(StandardBuildStrategy, "build", side_effect=build_wheels),
-        patch("subprocess.run", side_effect=[outcome]) as twine,
-        patch.object(PackageDeploy, "git_roll_back") as rollback,
+        patch("pkg_deploy.upload.subprocess") as twine,
         patch.object(PackageDeploy, "git_push") as push,
         pytest.raises(SystemExit) as error,
     ):
+        twine.run.side_effect = [outcome]
         main([*project, *discard])
 
     assert error.value.code == 1
-    twine.assert_called_once()
-    rollback.assert_not_called()
+    twine.run.assert_called_once()
     push.assert_not_called()
-    assert tomllib.loads((tmp_path / "pyproject.toml").read_text())["project"]["version"] == "1.0.1"
+    assert (tmp_path / "pyproject.toml").read_bytes() == original
     assert not (tmp_path / "build").exists()
     for name in WHEELS:
         assert (tmp_path / "dist" / name).read_bytes() == b"original wheel"
+        assert str(tmp_path / "dist" / name) in twine.run.call_args.args[0]
         assert name in caplog.text
     assert "demo 1.0.1" in caplog.text
     assert "Check the remote repository" in caplog.text
 
 
-@pytest.mark.parametrize("directory", ["dist", "build"])
-def test_locked_directory_stops_before_bump(project, tmp_path, caplog, directory):
+def test_locked_dist_stops_before_upload(project, tmp_path, caplog):
     deploy = PackageDeploy(project)
-    path = tmp_path / directory
+    path = tmp_path / "dist"
     path.mkdir()
     (path / "stale").touch()
     with (
-        patch("pkg_deploy.deploy.shutil.rmtree", side_effect=PermissionError("locked")),
-        patch.object(deploy.version_manager, "bump_version") as bump,
-        patch.object(StandardBuildStrategy, "build") as build,
-        patch.object(deploy, "git_roll_back") as rollback,
+        patch("pkg_deploy.deploy.shutil", wraps=shutil) as files,
+        patch.object(StandardBuildStrategy, "build", side_effect=build_wheels) as build,
+        patch.object(TwineUpload, "upload") as upload,
     ):
+        files.rmtree.side_effect = PermissionError("locked")
         assert not deploy.deploy()
-    assert str(path) in caplog.text and "locked" in caplog.text
-    bump.assert_not_called()
-    build.assert_not_called()
-    rollback.assert_not_called()
+    assert "locked" in caplog.text
+    build.assert_called_once()
+    upload.assert_not_called()
+    assert "1.0.0" in (tmp_path / "pyproject.toml").read_text()
 
 
 def test_cleanup_warning_does_not_interrupt_published_release(project, tmp_path, caplog):
     deploy = PackageDeploy(project)
-    rmtree = shutil.rmtree
-
-    def clean(path):
-        if path == tmp_path / "build":
-            raise PermissionError("locked")
-        rmtree(path)
-
     with (
         patch.object(StandardBuildStrategy, "build", side_effect=build_wheels),
-        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)),
-        patch("pkg_deploy.deploy.shutil.rmtree", side_effect=clean),
+        patch.object(TwineUpload, "upload", return_value=True),
+        patch("pkg_deploy.deploy.shutil", wraps=shutil) as files,
         patch.object(deploy, "git_push") as push,
-        patch.object(deploy, "git_roll_back") as rollback,
     ):
+        files.rmtree.side_effect = PermissionError("locked")
         assert deploy.deploy()
     assert "locked" in caplog.text
-    assert not (tmp_path / "dist").exists()
+    assert (tmp_path / "dist").exists()
     push.assert_called_once()
-    rollback.assert_not_called()
 
 
-def test_cleanup_error_after_upload_failure_does_not_roll_back(project):
+@pytest.mark.parametrize("outcome", [False, True, KeyboardInterrupt()])
+def test_failed_build_leaves_original_dist_and_sources(project, tmp_path, outcome):
     deploy = PackageDeploy(project)
+    (tmp_path / "dist").mkdir()
+    stale = tmp_path / "dist" / WHEELS[0]
+    stale.write_bytes(b"previous release")
     with (
-        patch.object(StandardBuildStrategy, "build", side_effect=build_wheels),
-        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "timeout")),
-        patch.object(deploy, "cleanup_build_files", side_effect=OSError("cleanup failed")),
-        patch.object(deploy, "git_roll_back") as rollback,
+        patch.object(StandardBuildStrategy, "build", side_effect=[outcome]) as build,
+        patch.object(TwineUpload, "upload") as twine,
     ):
-        assert not deploy.deploy()
-        rollback.assert_not_called()
+        if isinstance(outcome, KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                deploy.deploy()
+        else:
+            # Even a successful build without wheels cannot upload the existing one.
+            assert not deploy.deploy()
+    twine.assert_not_called()
+    assert not build.call_args.args[0].project_dir.exists()
+    assert stale.read_bytes() == b"previous release"
+    assert "1.0.0" in (tmp_path / "pyproject.toml").read_text()
 
 
-@pytest.mark.parametrize("build", [False, True])
-def test_failure_before_upload_still_rolls_back(project, build):
-    deploy = PackageDeploy(project)
-    # A successful build with no wheel also fails before Twine starts.
+@pytest.mark.parametrize("leak", [False, True])
+def test_cython_builds_head_and_copies_only_validated_wheels(project, tmp_path, caplog, leak):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text("# local edits")
+    (tmp_path / "setup.py").write_text("# not in HEAD")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "dist").mkdir()
+    old = tmp_path / "dist/old.whl"
+    old.touch()
+    wheel = "demo-2.0.0-cp313-cp313-win_amd64.whl"
+    deploy = PackageDeploy([*project, "-c", "-m", "-cbw", "--new-version", "2.0.0",
+                            "--discard-version-bump", "--keep-dist"])
+
+    def compile_wheel(cmd, *, cwd, **kwargs):
+        assert "cibuildwheel" in cmd and cwd != tmp_path
+        assert "cythonize" in (cwd / "setup.py").read_text()
+        assert "2.0.0" in (cwd / "pyproject.toml").read_text()
+        assert not (cwd / "dist").exists() and old.exists()
+        (cwd / "dist").mkdir()
+        with zipfile.ZipFile(cwd / "dist" / wheel, "w") as archive:
+            archive.writestr("demo/module.py" if leak else "demo/module.pyd", b"module")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
     with (
-        patch.object(StandardBuildStrategy, "build", return_value=build),
-        patch("subprocess.run") as twine,
-        patch.object(deploy, "git_roll_back") as rollback,
+        patch("pkg_deploy.build.subprocess") as builder,
+        patch.object(TwineUpload, "upload", return_value=True) as twine,
+        patch.object(deploy, "git_push") as push,
     ):
-        assert not deploy.deploy()
+        builder.run.side_effect = compile_wheel
+        assert deploy.deploy() is not leak
+    if leak:
+        assert old.exists() and not (tmp_path / "dist" / wheel).exists()
+        assert "Source leak" in caplog.text
         twine.assert_not_called()
-        rollback.assert_called_once_with(deploy.config.project_dir, [deploy.config.pyproject_path])
+    else:
+        assert not old.exists() and (tmp_path / "dist" / wheel).exists()
+        twine.assert_called_once()
+    assert not builder.run.call_args.kwargs["cwd"].exists()
+    assert "HEAD" in caplog.text
+    assert pyproject.read_text() == "# local edits"
+    assert (tmp_path / "setup.py").read_text() == "# not in HEAD"
+    assert (tmp_path / "build").exists()
+    push.assert_not_called()

@@ -121,7 +121,7 @@ def test_no_extras_when_pyproject_has_none(tmp_path):
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("returncode", [0, 1])
-def test_cython_preserves_pyproject_newlines(tmp_path, newline, dry_run, returncode):
+def test_cython_snapshot_keeps_project_version_and_newlines(tmp_path, newline, dry_run, returncode):
     config = _config(tmp_path)
     config.dry_run = dry_run
     path = config.pyproject_path
@@ -136,7 +136,8 @@ def test_cython_preserves_pyproject_newlines(tmp_path, newline, dry_run, returnc
         run.return_value.returncode = returncode
         assert CythonBuildStrategy().build(config, doc) is (returncode == 0)
         run.assert_called_once()
-    assert path.read_bytes() == expected
+    assert path.read_bytes().startswith(expected)
+    assert "Cython>=3.3.0" in load_config(path)["build-system"]["requires"]
 
 
 def test_minify_failure_restores_previous_and_current_sources(tmp_path, monkeypatch):

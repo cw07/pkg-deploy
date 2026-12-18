@@ -19,7 +19,7 @@ class Upload(ABC):
     """Upload strategy: hand the built wheels to an index."""
 
     @abstractmethod
-    def upload(self, config: DeployConfig, dist_dir: Path) -> bool:
+    def upload(self, config: DeployConfig, wheel_files: list[Path]) -> bool:
         """Raise on local preparation errors; False means the remote result is uncertain."""
         pass
 
@@ -56,15 +56,14 @@ class TwineUpload(Upload):
                 logger.info(f"Found valid package wheel: {file} ({size_mb:.2f} MB)")
         return wheel_files
 
-    def upload(self, config: DeployConfig, dist_dir: Path) -> bool:
-        wheel_files = self.get_wheel_files(config)
+    def upload(self, config: DeployConfig, wheel_files: list[Path]) -> bool:
         target = config.repository_name or config.repository_url
         if config.dry_run:
             logger.info(f"DRY RUN: Would upload {wheel_files} to {target}")
             return True
 
         cmd = [sys.executable, "-m", "twine", "upload", "--disable-progress-bar", "--verbose"]
-        cmd.extend(str(dist_dir / wheel_file) for wheel_file in wheel_files)
+        cmd.extend(str(wheel_file) for wheel_file in wheel_files)
         # Pin the target even for PyPI so TWINE_REPOSITORY_URL cannot redirect the upload.
         cmd.extend(["--repository-url", config.repository_url])
 

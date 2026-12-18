@@ -4,8 +4,9 @@ from unittest.mock import patch
 import pytest
 
 from pkg_deploy.build import StandardBuildStrategy
-from pkg_deploy.deploy import PackageDeploy, main
+from pkg_deploy.deploy import PackageDeploy
 from pkg_deploy.upload import TwineUpload
+from pkg_deploy.version_management import VersionManager
 
 
 @pytest.fixture
@@ -18,9 +19,9 @@ def project(tmp_path, monkeypatch):
         "[project]\nname = 'demo-pkg'\nversion = '1.0.0'\n"
         "[[tool.bumpversion.file]]\nfilename = 'demo_pkg/__init__.py'\n"
     )
-    with patch.object(PackageDeploy, "check_require_package"):
-        return PackageDeploy(["--project-dir", root.name, "--skip-git-status-check",
-                              "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy"])
+    monkeypatch.setattr(PackageDeploy, "check_require_package", lambda self, cython: None)
+    return PackageDeploy(["--project-dir", root.name, "--skip-git-status-check",
+                          "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy"])
 
 
 @pytest.mark.parametrize("source_dir", ["", "src"])
@@ -34,24 +35,24 @@ def test_explicit_package_list_resolves_directory(tmp_path, source_dir):
         + ('package-dir = {"" = "src"}\n' if source_dir else "")
     )
     with patch.object(PackageDeploy, "check_require_package"):
-        deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"])
-    assert deploy.config.package_dir == (root if source_dir else root / "demo")
+        config, _ = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]).load_project(tmp_path)
+    assert config.package_dir == (root if source_dir else root / "demo")
 
 
 @pytest.mark.parametrize("absolute", [False, True])
 def test_package_dir_from_parent_directory(project, absolute):
-    root = project.config.project_dir
+    root = project.args.project_dir
     src = root / "src"
     src.mkdir()
-    with patch.object(PackageDeploy, "check_require_package"):
-        deploy = PackageDeploy(["--project-dir", root.name, "--package-dir", str(src) if absolute else "src",
-                                "-rn", "pypi", "--dry-run"])
-    assert deploy.config.package_dir == src
+    deploy = PackageDeploy(["--project-dir", root.name, "--package-dir", str(src) if absolute else "src",
+                            "-rn", "pypi", "--dry-run"])
+    config, _ = deploy.load_project(root)
+    assert config.package_dir == src
 
 
 @pytest.mark.parametrize("content", ["from Cython.Build import cythonize", "from setuptools import setup"])
 def test_minify_rejects_existing_setup_before_release(project, caplog, content):
-    root = project.config.project_dir
+    root = project.args.project_dir
     setup = root / "setup.py"
     setup.write_text(content)
     args = ["--project-dir", str(root), "-rn", "pypi", "-c"]
@@ -60,9 +61,9 @@ def test_minify_rejects_existing_setup_before_release(project, caplog, content):
         patch.object(PackageDeploy, "get_twine_upload_info") as credentials,
         patch("pkg_deploy.deploy.VersionManager.bump_version") as bump,
     ):
-        PackageDeploy([*args, "--dry-run"])
+        PackageDeploy([*args, "--dry-run"]).load_project(root)
         with pytest.raises(SystemExit) as error:
-            main([*args, "-m"])
+            PackageDeploy([*args, "-m"]).load_project(root)
     assert error.value.code == 1
     assert "--minify" in caplog.text and "setup.py" in caplog.text
     credentials.assert_not_called()
@@ -88,7 +89,7 @@ def test_cython_requires_package_inits_before_release(tmp_path, caplog, missing)
         patch("pkg_deploy.deploy.VersionManager.bump_version") as bump,
         pytest.raises(SystemExit) as error,
     ):
-        main(["--project-dir", str(tmp_path), "-rn", "pypi", "-c"])
+        PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "-c"]).load_project(tmp_path)
     assert error.value.code == 1
     assert str(src / missing / "__init__.py") in caplog.text
     credentials.assert_not_called()
@@ -109,7 +110,7 @@ def test_cython_skips_source_root_and_data_directories(tmp_path, root):
     )
     args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
     with patch.object(PackageDeploy, "check_require_package"):
-        PackageDeploy([*args, "-c", "-m", "-cbw", "3.12"])
+        PackageDeploy([*args, "-c", "-m", "-cbw", "3.12"]).load_project(tmp_path)
 
 
 def test_flat_package_without_init_only_fails_for_cython(tmp_path, caplog):
@@ -118,59 +119,100 @@ def test_flat_package_without_init_only_fails_for_cython(tmp_path, caplog):
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
     args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
     with patch.object(PackageDeploy, "check_require_package"):
-        PackageDeploy(args)
+        PackageDeploy(args).load_project(tmp_path)
         with pytest.raises(SystemExit):
-            PackageDeploy([*args, "--cython"])
+            PackageDeploy([*args, "--cython"]).load_project(tmp_path)
     assert str(tmp_path / "demo/__init__.py") in caplog.text
 
 
 def test_git_paths_from_parent_directory(project, tmp_path):
     root = (tmp_path / "demo project").resolve()
-    version = project.version_manager.bump_version("patch", dry_run=True)
-    files = project.version_manager.touched_files
+    config, doc = project.load_project(root)
+    manager = VersionManager(config.pyproject_path, doc)
+    version = manager.bump_version("patch", dry_run=True)
     paths = [str(root / "pyproject.toml"), str(root / "demo_pkg" / "__init__.py")]
-    assert project.config.project_dir == root
+    assert project.args.project_dir == root
     with patch("subprocess.check_output") as git, patch("subprocess.run"):
-        project.git_push(project.config.project_dir, version, files)
-        project.git_roll_back(project.config.project_dir, files)
+        project.git_push(root, version, manager.touched_files)
     assert git.call_args_list[0].args[0] == ["git", "add", "--", *paths]
-    assert git.call_args.args[0] == ["git", "restore", "--staged", "--worktree", "--", *paths]
 
 
 @pytest.mark.parametrize("step", ["add", "commit", "tag -l", "tag -a", "push"])
-def test_git_failure_after_upload_reports_actual_command(project, step, caplog):
+def test_git_failure_reports_actual_command(project, step):
     def run(cmd, **kwargs):
         if cmd[1:1 + len(step.split())] == step.split():
             raise subprocess.CalledProcessError(1, cmd, output=b"simulated failure")
         return subprocess.CompletedProcess(cmd, 0, stdout="")
 
     with (
-        patch.object(StandardBuildStrategy, "build", return_value=True),
-        patch.object(TwineUpload, "upload", return_value=True),
         patch("subprocess.run", side_effect=run),
         patch("subprocess.check_output", side_effect=run),
-        patch.object(project, "git_roll_back") as rollback,
+        pytest.raises(RuntimeError, match=f"git {step}.*simulated failure"),
+    ):
+        project.git_push(project.args.project_dir, "1.0.1", ["pyproject.toml"])
+
+
+def test_dirty_checkout_still_rejected_by_default(git_project, tmp_path):
+    (tmp_path / "demo/__init__.py").write_text("# local edits")
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"])
+    with patch.object(deploy, "archive_head") as archive, pytest.raises(OSError, match="NOT clean"):
+        deploy.deploy()
+    archive.assert_not_called()
+
+
+@pytest.mark.parametrize("git_error", [None, RuntimeError("git push failed")])
+def test_release_of_subproject_updates_only_after_upload(project, commit_project, caplog, git_error):
+    root = project.args.project_dir
+    (root.parent / "sibling.txt").touch()
+    commit_project()
+    project.args.skip_git_status_check = False
+    pyproject = root / "pyproject.toml"
+    init = root / "demo_pkg/__init__.py"
+    wheel = "demo_pkg-1.0.1-py3-none-any.whl"
+
+    def build(config, doc):
+        stage = config.project_dir
+        assert stage != root and not (stage / "sibling.txt").exists()
+        assert doc["project"]["version"] == "1.0.1"
+        assert "1.0.1" in (stage / "demo_pkg/__init__.py").read_text()
+        assert "1.0.0" in pyproject.read_text() and "1.0.0" in init.read_text()
+        (stage / "dist").mkdir()
+        (stage / "dist" / wheel).touch()
+        return True
+
+    def upload(config, files):
+        assert not builder.call_args.args[0].project_dir.exists()
+        assert files == [root / "dist" / wheel] and files[0].is_file()
+        assert "1.0.0" in pyproject.read_text() and "1.0.0" in init.read_text()
+        return True
+
+    with (
+        patch.object(StandardBuildStrategy, "build", side_effect=build) as builder,
+        patch.object(TwineUpload, "upload", side_effect=upload) as twine,
+        patch.object(project, "git_push", side_effect=git_error) as push,
     ):
         assert project.deploy()
-        rollback.assert_not_called()
-    assert f"git {step}" in caplog.text
-    assert "simulated failure" in caplog.text
-    assert "already published" in caplog.text
-    assert "exist locally only" not in caplog.text
-    assert "git pull --rebase" not in caplog.text
+    twine.assert_called_once()
+    push.assert_called_once_with(root, "1.0.1", [pyproject, init])
+    assert "1.0.1" in pyproject.read_text() and "1.0.1" in init.read_text()
+    if git_error:
+        assert "already published" in caplog.text and str(git_error) in caplog.text
+        assert "exist locally only" not in caplog.text
+        assert "git pull --rebase" not in caplog.text
 
 
 @pytest.mark.parametrize("dry_run, expected", [(True, "1.0.0"), (False, "1.0.1")])
 def test_only_matching_wheels_are_selected(project, dry_run, expected):
-    project.version_manager.bump_version("patch", dry_run=dry_run)
-    dist = project.config.project_dir / "dist"
+    config, doc = project.load_project(project.args.project_dir)
+    VersionManager(config.pyproject_path, doc).bump_version("patch", dry_run=dry_run)
+    dist = config.project_dir / "dist"
     dist.mkdir()
     for name in ("demo_pkg-0.9.0-py3-none-any.whl", "bad.whl",
                  f"other_demo_pkg_tools-{expected}-py3-none-any.whl"):
         (dist / name).touch()
     with pytest.raises(ValueError, match="No wheel for demo-pkg"):
-        TwineUpload.get_wheel_files(project.config)
+        TwineUpload.get_wheel_files(config)
     wheels = {f"demo_pkg-{expected}-{tag}-{tag}-win_amd64.whl" for tag in ("cp312", "cp313")}
     for name in wheels:
         (dist / name).touch()
-    assert set(TwineUpload.get_wheel_files(project.config)) == wheels
+    assert set(TwineUpload.get_wheel_files(config)) == wheels
