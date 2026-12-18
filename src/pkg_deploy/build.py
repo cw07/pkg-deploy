@@ -199,13 +199,13 @@ class CythonBuildStrategy(BuildStrategy):
             if 'requires' not in new_config['build-system']:
                 new_config['build-system']['requires'] = []
 
-            cython_deps = ['setuptools', 'Cython']
+            cython_deps = ['setuptools', 'Cython>=3.3.0']
             if config.use_minifier:
                 cython_deps.append('python-minifier')
             requires = new_config['build-system']['requires']
             existing = {canonicalize_name(Requirement(req).name) for req in requires}
             for dep in cython_deps:
-                if canonicalize_name(dep) not in existing:
+                if canonicalize_name(Requirement(dep).name) not in existing:
                     requires.append(dep)
 
             if 'build-backend' not in new_config['build-system'] or new_config['build-system'][
@@ -339,7 +339,6 @@ class CythonBuildStrategy(BuildStrategy):
                 "        with open(_f, 'w', encoding='utf-8', newline='') as _fh:",
                 "            _fh.write(_src)",
             ]
-            setup_requires_literal = '["cython>=3.2", "python-minifier"]'
         else:
             minify_lines = [
                 "ext_modules = cythonize(",
@@ -348,7 +347,6 @@ class CythonBuildStrategy(BuildStrategy):
                 "    compiler_directives={'language_level': '3'},",
                 ")",
             ]
-            setup_requires_literal = '["cython>=3.2"]'
         minify_section = "\n        ".join(minify_lines)
 
         setup_py_content = textwrap.dedent(f'''
@@ -408,7 +406,6 @@ class CythonBuildStrategy(BuildStrategy):
             }},
             ext_modules=ext_modules,
             distclass=BinaryDistribution,
-            setup_requires={setup_requires_literal},
             cmdclass={{'build_py': build_py}},
             zip_safe=False
         )

@@ -84,7 +84,7 @@ Ensure your `pyproject.toml` includes the required project metadata:
 
 ```toml
 [build-system]
-requires = ["setuptools>=70"]          # add "Cython>=3.2" here to pin the Cython used by --cython
+requires = ["setuptools>=70"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -259,14 +259,11 @@ Without `--minify`, the following rules apply:
 | `setup.py` exists and contains `cythonize` | Yours is used as-is and never overwritten |
 | `setup.py` exists without `cythonize` | The build stops with `FileExistsError` — back it up or migrate it to `pyproject.toml` |
 
-`pkg-deploy` also rewrites `[build-system]` in `pyproject.toml` for the duration of the build
-(adding `setuptools`/`Cython` to `requires` and forcing `build-backend` to
-`setuptools.build_meta`), then restores it afterwards. Any version bump you asked for survives
-the restore; only the injected build-system entries are removed.
-
-The Cython version actually used comes from your `[build-system].requires`. If you want a
-specific one, pin it there — the `setup_requires` line in the generated `setup.py` is a legacy
-field and does not control it.
+For Cython builds, `pkg-deploy` temporarily adds missing dependencies to
+`[build-system].requires`: `setuptools`, `Cython>=3.3.0`, and, with `--minify`, `python-minifier`.
+Existing declarations are preserved, including any Cython version constraint.
+The build uses `setuptools.build_meta` and then restores the original `[build-system]`
+without undoing the requested version bump.
 
 ### Multiple Python Version Builds with cibuildwheel
 
@@ -387,7 +384,7 @@ Standard and Cython builds run `python -m build --wheel` with the Python interpr
 running `pkg-deploy`, regardless of how the environment was created. Use
 `--cibuildwheel` (`-cbw`) to build for multiple Python versions instead.
 
-Declare build-time dependencies such as `Cython>=3.2` in `[build-system].requires`
+Declare any additional build-time dependencies in `[build-system].requires`
 so they are available in the isolated build environment.
 
 ## Security Considerations

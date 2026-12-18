@@ -67,17 +67,33 @@ def _setup_kwargs(tree: ast.Module) -> dict:
     raise AssertionError("no setup() call in generated setup.py")
 
 
+@pytest.mark.parametrize("minify", [False, True])
+def test_cython_defaults_only_in_build_system(tmp_path, minify):
+    config = _config(tmp_path)
+    config.use_minifier = minify
+    config.pyproject_path.write_text(PYPROJECT, encoding="utf-8")
+    doc = load_config(config.pyproject_path)
+    CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
+    CythonBuildStrategy.create_setup_py_for_cython(config, doc)
+
+    expected = ["setuptools", "Cython>=3.3.0"]
+    if minify:
+        expected.append("python-minifier")
+    assert load_config(config.pyproject_path)["build-system"]["requires"] == expected
+    assert "setup_requires" not in (tmp_path / "setup.py").read_text(encoding="utf-8")
+
+
 def test_cython_matches_build_requirements_by_normalized_name(tmp_path):
     config = _config(tmp_path)
     config.use_minifier = True
     config.pyproject_path.write_text(
-        PYPROJECT + '[build-system]\nrequires = ["setuptools-scm", "cython>=3.2", "python_minifier==3.0"]\n'
+        PYPROJECT + '[build-system]\nrequires = ["setuptools-scm", "cython==3.1", "python_minifier==3.0"]\n'
     )
     doc = load_config(config.pyproject_path)
     CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
 
     assert load_config(config.pyproject_path)["build-system"]["requires"] == [
-        "setuptools-scm", "cython>=3.2", "python_minifier==3.0", "setuptools",
+        "setuptools-scm", "cython==3.1", "python_minifier==3.0", "setuptools",
     ]
 
 
