@@ -39,13 +39,12 @@ class DeployConfig:
     cibuildwheel_versions: Optional[List[str]] = None
 
 
-def resolve_source_root(project_dir: Path, package_dir: Path) -> str:
+def resolve_source_root(project_dir: Path, package_dir: Path, flat_package: Path) -> str:
     """The directory whose children are the top-level packages, as a POSIX path
     relative to project_dir - what find_packages() and package_dir need.
 
-    A flat layout resolves package_dir to the package itself (mypkg/), so its
-    parent ('.') is the root; the src layout resolves to a container (src/),
-    which is the root as-is. Told apart by the presence of __init__.py.
+    The default flat package is still a package if its __init__.py is
+    missing, so Cython validation can report that missing file.
     """
     try:
         rel = package_dir.resolve().relative_to(project_dir.resolve())
@@ -53,7 +52,8 @@ def resolve_source_root(project_dir: Path, package_dir: Path) -> str:
         raise ValueError(
             f"Package directory {package_dir} must be inside the project directory {project_dir}"
         ) from None
-    return rel.parent.as_posix() if (package_dir / "__init__.py").exists() else rel.as_posix()
+    is_package = package_dir == flat_package or (package_dir / "__init__.py").is_file()
+    return rel.parent.as_posix() if is_package else rel.as_posix()
 
 
 class BuildStrategy(ABC):

@@ -96,8 +96,11 @@ def test_cython_requires_package_inits_before_release(tmp_path, caplog, missing)
     bump.assert_not_called()
 
 
-@pytest.mark.parametrize("root", ["src", "custom/path"])
-def test_cython_skips_source_root_and_data_directories(tmp_path, root):
+@pytest.mark.parametrize("root, package_dir", [
+    ("src", None), ("lib", None), ("lib", "lib"), ("lib", "lib/demo"),
+    ("custom/path", None), ("custom/path", "custom/path"),
+])
+def test_cython_skips_source_root_and_data_directories(tmp_path, root, package_dir):
     src = tmp_path / root
     (src / "demo/data").mkdir(parents=True)
     (src / "helper.py").touch()
@@ -106,23 +109,31 @@ def test_cython_skips_source_root_and_data_directories(tmp_path, root):
     (src / "demo/data/file.yaml").touch()
     (tmp_path / "pyproject.toml").write_text(
         "[project]\nname = 'demo'\nversion = '1.0.0'\n"
-        f"[tool.setuptools.packages.find]\nwhere = ['{root}']\n"
+        + (f"[tool.setuptools.packages.find]\nwhere = ['{root}']\n" if package_dir is None else "")
     )
     args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
+    if package_dir:
+        args.extend(["--package-dir", package_dir])
     with patch.object(PackageDeploy, "check_require_package"):
-        PackageDeploy([*args, "-c", "-m", "-cbw", "3.12"]).load_project(tmp_path)
+        config, _ = PackageDeploy([*args, "-c", "-m", "-cbw", "3.12"]).load_project(tmp_path)
+    assert config.source_root == root
+    assert config.package_dir == tmp_path / (package_dir or root)
 
 
-def test_flat_package_without_init_only_fails_for_cython(tmp_path, caplog):
-    (tmp_path / "demo").mkdir()
-    (tmp_path / "demo/module.py").touch()
+@pytest.mark.parametrize("root, package_dir", [("", None), ("", "demo"), ("lib", "lib")])
+def test_package_without_init_only_fails_for_cython(tmp_path, caplog, root, package_dir):
+    package = tmp_path / root / "demo"
+    package.mkdir(parents=True)
+    (package / "module.py").touch()
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
     args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
+    if package_dir:
+        args.extend(["--package-dir", package_dir])
     with patch.object(PackageDeploy, "check_require_package"):
         PackageDeploy(args).load_project(tmp_path)
         with pytest.raises(SystemExit):
             PackageDeploy([*args, "--cython"]).load_project(tmp_path)
-    assert str(tmp_path / "demo/__init__.py") in caplog.text
+    assert str(package / "__init__.py") in caplog.text
 
 
 def test_git_paths_from_parent_directory(project, tmp_path):

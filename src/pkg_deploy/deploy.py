@@ -168,6 +168,7 @@ class PackageDeploy:
             logging.getLogger().setLevel(logging.DEBUG)
 
     def load_project(self, project_dir: Path) -> tuple[DeployConfig, TOMLDocument]:
+        project_dir = project_dir.resolve()
         pyproject_path = project_dir / "pyproject.toml"
         toml_config = load_config(pyproject_path)
         setup_path = project_dir / "setup.py"
@@ -177,10 +178,13 @@ class PackageDeploy:
             raise SystemExit(1)
 
         self.check_require_package(self.args.cython)
-        package_dir = self.resolve_package_dir(project_dir, toml_config)
-        source_root = resolve_source_root(project_dir, package_dir)
+        flat_package = project_dir / toml_config["project"]["name"].replace("-", "_")
+        package_dir = self.resolve_package_dir(project_dir, toml_config, flat_package).resolve()
+        source_root = resolve_source_root(project_dir, package_dir, flat_package)
         if self.args.cython:
-            self.check_cython_packages(project_dir, package_dir.resolve(), toml_config["project"]["name"])
+            # For --package-dir ., avoid scanning sibling tests or virtual environments.
+            scan_dir = flat_package if package_dir == project_dir else package_dir
+            self.check_cython_packages(scan_dir, project_dir / source_root)
 
         if self.args.dry_run:
             url, username, password = self.args.repository_url, None, None
@@ -263,13 +267,19 @@ class PackageDeploy:
                 if config.use_cython:
                     self.check_wheel_no_source_leak(snapshot / "dist")
 
-                # Replace old artifacts only after all checks on the snapshot have passed.
-                if dist_dir.exists():
-                    shutil.rmtree(dist_dir)
-                dist_dir.mkdir()
-                wheel_files = [dist_dir / name for name in wheels]
-                for wheel in wheel_files:
-                    shutil.copyfile(snapshot / "dist" / wheel.name, wheel)
+                wheel_files = [snapshot / "dist" / name for name in wheels]
+                if not config.dry_run or config.keep_dist:
+                    if dist_dir.exists():
+                        shutil.rmtree(dist_dir)
+                    dist_dir.mkdir()
+                    wheel_files = [shutil.copyfile(path, dist_dir / path.name) for path in wheel_files]
+
+                if config.dry_run:
+                    if not self.get_upload_strategy(config).upload(config, wheel_files):
+                        return False
+                    files = [project_dir / path.relative_to(snapshot) for path in version.touched_files]
+                    self.git_push(project_dir, new_version, files, dry_run=True)
+                    return True
 
             uploaded = self.get_upload_strategy(config).upload(config, wheel_files)
         except Exception as exc:
@@ -291,11 +301,6 @@ class PackageDeploy:
                 shutil.rmtree(dist_dir)
             except OSError as exc:
                 logger.warning("Could not clean %s: %s", dist_dir, exc)
-
-        if config.dry_run:
-            files = [project_dir / path.relative_to(snapshot) for path in version.touched_files]
-            self.git_push(project_dir, new_version, files, dry_run=True)
-            return True
 
         logger.info("Deploy succeeded: %s %s uploaded", config.package_name, new_version)
         if self.args.discard_version_bump:
@@ -376,8 +381,8 @@ class PackageDeploy:
             logger.error(f"Install them with: pip install {' '.join(missing_packages)}")
             raise ValueError("Missing required packages")
 
-    def resolve_package_dir(self, project_dir: Path, toml_config: TOMLDocument) -> Path:
-        package_dir = project_dir / toml_config["project"]["name"].replace("-", "_")
+    def resolve_package_dir(self, project_dir: Path, toml_config: TOMLDocument, flat_package: Path) -> Path:
+        package_dir = flat_package
         if self.args.package_dir is not None:
             relative = self.args.package_dir
             if relative.is_absolute():
@@ -418,16 +423,10 @@ class PackageDeploy:
             raise FileNotFoundError(f"Failed to resolve package directory, directory not found: {package_dir}")
         return package_dir
 
-    def check_cython_packages(self, project_dir: Path, package_dir: Path, project_name: str):
-        # In a flat layout, scan the package, not sibling tests or virtual environments.
-        flat_package = project_dir / project_name.replace("-", "_")
-        if package_dir == project_dir:
-            package_dir = flat_package
-
-        # A configured source root (e.g. src/ or custom/path/) isn't a package.
-        is_root = package_dir.name == "src" or (self.args.package_dir is None and package_dir != flat_package)
-        # Cython derives module names from the entire chain of package directories.
-        checked = {package_dir if is_root else package_dir.parent}
+    @staticmethod
+    def check_cython_packages(package_dir: Path, source_root: Path):
+        # The source root itself is not part of the module name.
+        checked = {source_root}
         for source in package_dir.rglob("*.py"):
             directory = source.parent
             while directory not in checked:

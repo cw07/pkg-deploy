@@ -57,6 +57,37 @@ def test_dry_run_skips_credentials_and_git_writes(git_project, repo, discard, tm
     assert not (tmp_path / "dist").exists()
 
 
+@pytest.mark.parametrize("keep", [[], ["--keep-dist"]])
+def test_dry_run_replaces_existing_dist_only_when_requested(git_project, tmp_path, keep):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = "demo-1.0.0-py3-none-any.whl"
+    (dist / wheel).write_bytes(b"old")
+    (dist / "notes").write_bytes(b"unrelated")
+
+    def build(config, toml):
+        stage = config.project_dir / "dist"
+        stage.mkdir()
+        (stage / wheel).write_bytes(b"new")
+        return True
+
+    def preview(config, files):
+        if not keep:
+            assert config.project_dir != tmp_path
+            assert files == [config.project_dir / "dist" / wheel]
+        assert files[0].read_bytes() == b"new"
+        return True
+
+    deploy = PackageDeploy([*git_project, "-rn", "pypi", "--dry-run", *keep])
+    with patch.object(StandardBuildStrategy, "build", side_effect=build), patch.object(
+        TwineUpload, "upload", side_effect=preview
+    ) as upload:
+        assert deploy.deploy()
+        upload.assert_called_once()
+    expected = {wheel: b"new"} if keep else {wheel: b"old", "notes": b"unrelated"}
+    assert {path.name: path.read_bytes() for path in dist.iterdir()} == expected
+
+
 @pytest.mark.parametrize("outcome", [False, RuntimeError("build failed"), True])
 def test_failed_dry_run_leaves_local_changes(git_project, tmp_path, outcome):
     # Returning True without producing a wheel fails the upload preview.

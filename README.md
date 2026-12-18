@@ -82,8 +82,10 @@ rules apply. Use `TMPDIR` on Linux to select a writable temporary location if ne
 1. For a real release, set the new version in the snapshot. A dry run builds the current
    committed version and previews the proposed bump.
 2. Build and match wheels by project name and version. Cython wheels also undergo a source
-   leak check. Only then replace the original project's `dist/` with the selected wheels.
-3. Remove the temporary directory and upload those exact files from `dist/`.
+   leak check. A dry run previews the upload directly from the snapshot without touching the
+   project's `dist/`, unless `--keep-dist` is specified.
+3. For a real release or `--keep-dist`, replace the project's `dist/` with the selected wheels.
+   Real uploads use those files after the temporary directory is removed.
 4. After a confirmed upload, write the published version to the original `pyproject.toml`
    and configured version files, then commit, tag and push. `--discard-version-bump` skips
    this entire step. If Git fails after publication, finish the Git steps manually; do not republish.
@@ -168,11 +170,11 @@ Mapping a package *name* to a differently named directory (`package-dir = {"my_p
 "custom/path"}`) works for standard builds, where setuptools handles it, but not with `--cython`:
 the compiled module names are derived from the directory names and would not match.
 
-Both the `src` layout and the flat layout (package directly under the project root, no
-`src/`) are supported, including for Cython builds. `pkg-deploy` tells them apart by whether the
-resolved directory contains an `__init__.py`: if it does, it is the package itself and its parent
-is treated as the source root; otherwise it is a container such as `src/`. The resolved directory
-must be inside the project directory.
+The same rules apply to `--package-dir` and `pyproject.toml`. A directory containing
+`__init__.py` is a package, so its parent is the source root. The default flat package
+(`<project-dir>/<package_name>`) is treated as a package even if its `__init__.py` is missing.
+Other directories are source roots. For example, `--package-dir lib` and `where = ["lib"]`
+both accept `lib/demo/__init__.py` without requiring `lib/__init__.py`.
 
 With `--cython` (`-c`), every package directory on the path to a `.py` file must contain
 `__init__.py`. For example, `src/demo/sub/module.py` requires `demo/__init__.py` and
@@ -392,7 +394,7 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--password, -p`: Authentication password/token (optional if configured in .pypirc)
 - `--discard-version-bump`: Publish without changing local versions, committing, tagging or pushing. Use `--new-version` on the next release to avoid reusing a published version.
 - `--skip-git-status-check`: Warn and skip the clean-tree check. Local edits are **not built**, but staged changes and edits to version files can still enter the release commit.
-- `--dry-run`: Build the current HEAD version and preview the upload without reading credentials, publishing or changing Git. `--discard-version-bump` is ignored.
+- `--dry-run`: Build the current HEAD version and preview the upload without reading credentials, publishing or changing Git. The project's `dist/` is untouched unless you add `--keep-dist`. `--discard-version-bump` is ignored.
 - `--keep-dist`: Keep the wheels in `dist/` after success or a dry run. Add `dist/` to `.gitignore` if you keep wheels between runs.
 - `--verbose, -V`: Debug logging, including the full output of the build tool (which packages the isolated build environment installed, which modules were cythonized, compiler warnings)
 
