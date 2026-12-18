@@ -11,7 +11,7 @@ Modern Python Package Deployment Tool
 - **Automatic Version Management**: Support for semantic versioning with patch, minor, major, alpha, beta, and release candidate bumps
 - **Flexible Build System**: Standard Python builds and optimized Cython compilation
 - **Code Minification**: Optionally shrink the code before Cython compilation
-- **Source Leak Check**: Cython wheels are rejected before upload if any `.py` or intermediate C source slipped in
+- **Source Leak Check**: Cython wheels may include `__init__.py`. Other `.py` files and intermediate C/C++ sources block upload.
 - **Multiple Repository Support**: Deploy to PyPI, private Nexus repositories, and custom package indexes
 - **Git Integration**: Automatic tagging and commit management
 - **Dry Run Mode**: Build the wheel without publishing it, bumping the version, or touching Git
@@ -33,6 +33,19 @@ pip install pkg-deploy
 # or, as a standalone tool managed by uv
 uv tool install pkg-deploy
 ```
+
+## Migrating from 1.x to 2.0
+
+- **Python:** The minimum Python version for running `pkg-deploy` increased from 3.8 to
+  3.11.4. This does not change the Python versions your project supports.
+- **Package layout:** Remove `--package-dir` from your commands. For `src/demo/`, set
+  `where = ["src"]` under `[tool.setuptools.packages.find]` in `pyproject.toml`.
+  The TOML `package-dir` setting is still supported. See [Source Root](#source-root).
+- **Build inputs:** All builds, including dry runs, use `git archive HEAD`. Commit your
+  changes before building. Even with `--skip-git-status-check`, staged and unstaged
+  changes are excluded from the wheel.
+- **Repository:** Specify exactly one of `-rn` (repository name) or `-ru` (upload URL),
+  including for dry runs. If your script passed both, keep the one you want to use.
 
 ## Quick Start
 
@@ -319,10 +332,6 @@ Add cibuildwheel configuration to your `pyproject.toml` (Optional):
 # Specify which Python versions to build for
 build = "cp311-* cp312-* cp313-*"
 before-build = "pip install Cython"
-
-[tool.cibuildwheel.linux]
-# Use manylinux images for better compatibility
-before-all = "yum install -y gcc || apt-get update && apt-get install -y gcc"
 
 [tool.cibuildwheel.macos]
 # Ensure Cython is available for macOS builds
