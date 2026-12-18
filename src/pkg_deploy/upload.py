@@ -5,7 +5,11 @@ import subprocess
 from pathlib import Path
 from abc import ABC, abstractmethod
 
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+from packaging.version import Version
+
 from .build import DeployConfig
+from .utils import load_config
 
 
 logger = logging.getLogger(__name__)
@@ -25,14 +29,24 @@ class TwineUpload(Upload):
 
     @staticmethod
     def get_wheel_files(config: DeployConfig):
+        # A dry run builds the current version, not the proposed bump.
+        expected_name = canonicalize_name(config.package_name)
+        expected_version = Version(load_config(config.pyproject_path)["project"]["version"])
         wheel_files = []
         dist_dir = config.project_dir / 'dist'
-        for binary in dist_dir.iterdir():
-            if config.package_name.replace("-", "_") in binary.name and binary.suffix == '.whl':
+        for binary in dist_dir.glob("*.whl"):
+            if not binary.is_file():
+                continue
+            try:
+                name, version, _, _ = parse_wheel_filename(binary.name)
+            except InvalidWheelFilename:
+                logger.warning(f"Skipping invalid wheel filename: {binary.name}")
+                continue
+            if name == expected_name and version == expected_version:
                 wheel_files.append(binary.name)
 
-        if len(wheel_files) < 1:
-            raise ValueError(f"No wheel files found under {config.project_dir / 'dist'}")
+        if not wheel_files:
+            raise ValueError(f"No wheel for {expected_name}=={expected_version} under {dist_dir}")
         else:
             logger.info(f"Built {len(wheel_files)} wheel files: {wheel_files}")
             for file in wheel_files:

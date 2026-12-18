@@ -186,14 +186,14 @@ def load_config(pyproject_path: Path) -> TOMLDocument:
     if not pyproject_path.exists():
         raise FileNotFoundError(f"pyproject.toml not found at {pyproject_path}")
 
-    with open(pyproject_path, "r", encoding="utf-8") as f:
+    with open(pyproject_path, "r", encoding="utf-8", newline="") as f:
         content = f.read()
     config = tomlkit.parse(content)
     return config
 
 
 def save_config(config, pyproject_path: Path):
-    with open(pyproject_path, 'w', encoding='utf-8') as f:
+    with open(pyproject_path, 'w', encoding='utf-8', newline='') as f:
         f.write(tomlkit.dumps(config))
 
 

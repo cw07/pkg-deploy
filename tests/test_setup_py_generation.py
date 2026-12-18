@@ -10,6 +10,8 @@ import pytest
 import tomlkit
 
 from pkg_deploy.build import CythonBuildStrategy, DeployConfig
+from pkg_deploy.utils import load_config
+from pkg_deploy.version_management import VersionManager
 
 PYPROJECT = """
 [project]
@@ -85,6 +87,27 @@ def test_no_extras_when_pyproject_has_none(tmp_path):
     source, tree = _generate(tmp_path, pyproject)
     assert "extras_require" not in source
     assert "install_requires" in _setup_kwargs(tree)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_cython_preserves_pyproject_newlines(tmp_path, newline, dry_run, returncode):
+    config = _config(tmp_path)
+    config.dry_run = dry_run
+    path = config.pyproject_path
+    original = PYPROJECT.replace("\n", newline).encode("utf-8")
+    path.write_bytes(original)
+    doc = load_config(path)
+    config.new_version = VersionManager(path, doc).bump_version("patch", dry_run=dry_run)
+    expected = original if dry_run else original.replace(b"1.2.3", b"1.2.4")
+    assert path.read_bytes() == expected
+
+    with patch("pkg_deploy.build.subprocess.run") as run:
+        run.return_value.returncode = returncode
+        assert CythonBuildStrategy().build(config, doc) is (returncode == 0)
+        run.assert_called_once()
+    assert path.read_bytes() == expected
 
 
 def test_minify_failure_restores_previous_and_current_sources(tmp_path, monkeypatch):

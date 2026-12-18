@@ -156,6 +156,7 @@ def parse_args(args):
     )
 
     args = parser.parse_args(args)
+    args.project_dir = args.project_dir.resolve()
     if not args.repository_url and not args.repository_name:
         parser.error("Either --repository-url or --repository-name must be provided.")
     # --minify lives inside the generated Cython setup.py; the standard build has no hook for it.
@@ -247,8 +248,8 @@ class PackageDeploy:
             else:
                 build_strategy = StandardBuildStrategy()
 
-            # Stale dist/ would be uploaded alongside the new wheel (get_wheel_files() takes
-            # every wheel in it); stale build/lib is packaged as-is by setuptools, so modules
+            # Stale dist/ can include wheels from a previous build of the same version.
+            # Stale build/lib is packaged as-is by setuptools, so modules
             # deleted since the last run would reappear in the wheel.
             for leftover in ('dist', 'build'):
                 path = self.config.project_dir / leftover
@@ -305,11 +306,9 @@ class PackageDeploy:
                 )
             except Exception as ex:
                 logger.error(
-                    f"Deploy SUCCEEDED, but updating git FAILED: {ex}\n"
-                    f"  {self.config.package_name} {new_version} is already published - do NOT re-run "
-                    f"deploy, it would bump the version and upload again.\n"
-                    f"  The bump commit and tag v{new_version} exist locally only. Push them manually:\n"
-                    f"      cd {self.config.project_dir} && git pull --rebase && git push --follow-tags"
+                    f"{self.config.package_name} {new_version} is already published. Do not rerun deploy.\n"
+                    f"Git update failed in {self.config.project_dir}: {ex}\n"
+                    "Check the repository state and finish the remaining Git steps manually."
                 )
                 return True
 
@@ -556,7 +555,8 @@ class PackageDeploy:
                 tag_name = f"v{new_version}"
 
                 # Check if the tag already exists
-                result = subprocess.run(['git', 'tag', '-l', tag_name], capture_output=True, text=True, cwd=project_dir)
+                result = subprocess.run(['git', 'tag', '-l', tag_name], capture_output=True, text=True,
+                                        cwd=project_dir, check=True)
                 if result.stdout.strip():
                     logger.warning(f"Warning: Git tag {tag_name} already exists, skipping tag creation")
                 else:
@@ -564,15 +564,12 @@ class PackageDeploy:
                     logger.info(f"Created Git tag: {tag_name}")
 
                 subprocess.check_output(['git', 'push', '--follow-tags'], stderr=subprocess.STDOUT, cwd=project_dir)
-                logger.info('Pushing to github')
+                logger.info('Git push completed')
         except subprocess.CalledProcessError as ex:
-            logger.error(f"Git command failed: {ex.output.decode()}")
-            logger.warning('Failed to push bump version commit. Please push manually.')
-            raise
-        except Exception as ex:
-            logger.error(f"Unexpected error: {ex}")
-            logger.warning('Failed to push bump version commit. Please push manually.')
-            raise
+            detail = ex.stderr or ex.output or str(ex)
+            if isinstance(detail, bytes):
+                detail = detail.decode(errors="replace")
+            raise RuntimeError(f"{' '.join(ex.cmd)} failed (exit {ex.returncode}): {detail.strip()}") from ex
 
     @staticmethod
     def git_roll_back(project_dir: Path, files: list):

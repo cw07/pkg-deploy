@@ -27,6 +27,7 @@ classifiers = [
 dependencies = [
     "tomlkit",
     "build",
+    "packaging>=20.9",
     "twine>=6.1.0",
     "Cython>=3.2",
     "setuptools>=70",
