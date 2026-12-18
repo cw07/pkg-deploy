@@ -357,7 +357,7 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--cython, -c`: Enable Cython compilation for performance
 - `--minify, -m`: Minify the code before compilation to reduce its size. Must be used together with `--cython`
 - `--cibuildwheel, -cbw [X.Y ...]`: Build for the specified CPython versions, or use the existing cibuildwheel configuration (requires Docker on Linux)
-- `--repository-name, -rn`: Section name in `~/.pypirc` to take the URL and credentials from. `pypi` is special: it needs no section (URL is implied, token is prompted for if not stored)
+- `--repository-name, -rn`: Section name in `~/.pypirc` to take the URL and credentials from. For `pypi`, the URL defaults to `https://upload.pypi.org/legacy/` if omitted, and the token is prompted for if not stored. The selected URL takes precedence over `TWINE_REPOSITORY_URL`.
 - `--repository-url, -ru`: Repository upload URL (prompts for username/password if not in .pypirc)
 - `--username, -u`: Authentication username (optional if configured in .pypirc)
 - `--password, -p`: Authentication password/token (optional if configured in .pypirc)

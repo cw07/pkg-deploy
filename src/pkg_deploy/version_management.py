@@ -111,7 +111,8 @@ class VersionManager:
                 logger.warning(f"File {filename} not found, skipping.")
                 continue
 
-            content = file_path.read_text(encoding='utf-8')
+            with file_path.open('r', encoding='utf-8', newline='') as f:
+                content = f.read()
             old_str = search.format(current_version=current_version)
             new_str = replace.format(new_version=new_version)
             if old_str not in content:
@@ -120,5 +121,5 @@ class VersionManager:
 
             self.touched_files.append(file_path)
             if not dry_run:
-                file_path.write_text(content.replace(old_str, new_str), encoding='utf-8')
+                file_path.write_text(content.replace(old_str, new_str), encoding='utf-8', newline='')
                 logger.info(f"Updated {filename}: '{old_str}' -> '{new_str}'")

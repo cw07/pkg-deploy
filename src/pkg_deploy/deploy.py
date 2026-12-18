@@ -353,11 +353,10 @@ class PackageDeploy:
             repos = {}
 
         if self.args.repository_name == "pypi":
-            url = None
+            repository_info = repos.get("pypi", {})
+            url = repository_info.get("repository") or "https://upload.pypi.org/legacy/"
             username = "__token__"
-            password = None
-            if "pypi" in repos:
-                password = repos["pypi"].get("password")
+            password = repository_info.get("password")
             if not password:
                 _, password = get_credentials(username=username, is_pypi=True)
         elif self.args.repository_name in repos:

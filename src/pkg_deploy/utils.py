@@ -82,7 +82,7 @@ def get_pypirc_info() -> dict:
     if not pypirc_path.exists():
         raise FileNotFoundError(f"No .pypirc file found at {pypirc_path}")
 
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     try:
         config.read(pypirc_path)
     except configparser.Error as e:

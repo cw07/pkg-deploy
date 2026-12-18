@@ -50,6 +50,15 @@ def test_failed_dry_run_never_rolls_back(project, outcome):
             rollback.assert_not_called()
 
 
+def test_pypirc_password_preserves_percent_signs(project, tmp_path):
+    (tmp_path / ".pypirc").write_text(
+        "[private]\nrepository = https://example.invalid/\nusername = demo\npassword = abc%123%%\n"
+    )
+    with patch("pkg_deploy.utils.Path.home", return_value=tmp_path):
+        deploy = PackageDeploy([*project, "-rn", "private"])
+    assert deploy.config.password == "abc%123%%"
+
+
 def test_real_upload_still_discards_bump_when_requested(project):
     deploy = PackageDeploy([*project, "-ru", "https://example.invalid/", "-u", "dummy", "-p", "dummy",
                             "--discard-version-bump"])
@@ -58,3 +67,26 @@ def test_real_upload_still_discards_bump_when_requested(project):
             assert deploy.deploy()
             rollback.assert_called_once_with(deploy.config.project_dir, [deploy.config.pyproject_path])
             push.assert_not_called()
+
+
+@pytest.mark.parametrize("repository, expected", [
+    ("https://configured.invalid/upload/", "https://configured.invalid/upload/"),
+    (None, "https://upload.pypi.org/legacy/"),
+])
+def test_pypi_upload_pins_url_despite_twine_environment(project, monkeypatch, repository, expected):
+    monkeypatch.setenv("TWINE_REPOSITORY_URL", "https://env.invalid/upload/")
+    with (
+        patch("pkg_deploy.deploy.get_pypirc_info") as pypirc,
+        patch("pkg_deploy.deploy.get_credentials", return_value=("__token__", "dummy")),
+        patch.object(TwineUpload, "get_wheel_files", return_value=["demo.whl"]),
+        patch("pkg_deploy.upload.subprocess.run") as run,
+    ):
+        if repository:
+            pypirc.return_value = {"repositories": {"pypi": {"repository": repository, "password": "dummy"}}}
+        else:
+            pypirc.side_effect = FileNotFoundError
+        config = PackageDeploy([*project, "-rn", "pypi"]).config
+        run.return_value.returncode = 0
+        assert TwineUpload().upload(config, config.project_dir / "dist")
+    cmd = run.call_args.args[0]
+    assert cmd[cmd.index("--repository-url") + 1] == expected

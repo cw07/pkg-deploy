@@ -65,8 +65,8 @@ class TwineUpload(Upload):
 
         cmd = [sys.executable, "-m", "twine", "upload", "--disable-progress-bar", "--verbose"]
         cmd.extend(str(dist_dir / wheel_file) for wheel_file in wheel_files)
-        if config.repository_name != "pypi":
-            cmd.extend(["--repository-url", config.repository_url])
+        # Pin the target even for PyPI so TWINE_REPOSITORY_URL cannot redirect the upload.
+        cmd.extend(["--repository-url", config.repository_url])
 
         # Credentials go through TWINE_USERNAME / TWINE_PASSWORD, never argv.
         env = os.environ.copy()
