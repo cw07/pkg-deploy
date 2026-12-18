@@ -54,15 +54,6 @@ def parse_args(args):
     )
 
     parser.add_argument(
-        "--package-dir",
-        type=Path,
-        default=None,
-        help="Package source directory, e.g. src. Relative paths use --project-dir. Default: resolved from "
-             "tool.setuptools.packages.find.where / tool.setuptools.package-dir in "
-             "pyproject.toml, falling back to <project-dir>/<package-name>"
-    )
-
-    parser.add_argument(
         "--version-type", "-vt",
         default="patch",
         help="Version bump type (default: patch). From a final release, alpha/beta/rc start a "
@@ -178,12 +169,19 @@ class PackageDeploy:
             raise SystemExit(1)
 
         self.check_require_package(self.args.cython)
-        flat_package = project_dir / toml_config["project"]["name"].replace("-", "_")
-        package_dir = self.resolve_package_dir(project_dir, toml_config, flat_package).resolve()
-        source_root = resolve_source_root(project_dir, package_dir, flat_package)
+        package_name = toml_config["project"]["name"]
+        source_root = resolve_source_root(project_dir, toml_config)
+        scan_dir = project_dir / source_root
+        if source_root == ".":
+            scan_dir = project_dir / package_name.replace("-", "_")
+            if scan_dir.parent != project_dir or not scan_dir.is_dir():
+                raise FileNotFoundError(
+                    f"Project '{package_name}' uses the default source root '.'. "
+                    f"Expected flat package '{scan_dir.name}/' next to pyproject.toml, but it is missing in HEAD. "
+                    'For a src layout, set where = ["src"] under [tool.setuptools.packages.find] '
+                    "and commit the change."
+                )
         if self.args.cython:
-            # For --package-dir ., avoid scanning sibling tests or virtual environments.
-            scan_dir = flat_package if package_dir == project_dir else package_dir
             self.check_cython_packages(scan_dir, project_dir / source_root)
 
         if self.args.dry_run:
@@ -192,9 +190,8 @@ class PackageDeploy:
             url, username, password = self.get_twine_upload_info()
 
         config = DeployConfig(
-            package_name=toml_config["project"]["name"],
+            package_name=package_name,
             project_dir=project_dir,
-            package_dir=package_dir,
             source_root=source_root,
             pyproject_path=pyproject_path,
             version_type=self.args.version_type,
@@ -381,53 +378,11 @@ class PackageDeploy:
             logger.error(f"Install them with: pip install {' '.join(missing_packages)}")
             raise ValueError("Missing required packages")
 
-    def resolve_package_dir(self, project_dir: Path, toml_config: TOMLDocument, flat_package: Path) -> Path:
-        package_dir = flat_package
-        if self.args.package_dir is not None:
-            relative = self.args.package_dir
-            if relative.is_absolute():
-                relative = relative.resolve().relative_to(self.args.project_dir)
-            package_dir = project_dir / relative
-        else:
-            pkg_dir_candidates = []
-            setuptools = toml_config.get("tool", {}).get("setuptools", {})
-            packages = setuptools.get("packages", {})
-            where = packages.get("find", {}).get("where") if isinstance(packages, dict) else None
-            if where and isinstance(where, list):
-                pkg_dir_candidates.append(where[0])
-            elif where is not None:
-                logger.warning("'tool.setuptools.packages.find.where' is not a list; skipping.")
-
-            # Safely extract first value from 'package-dir' dict
-            package_dir_map = setuptools.get("package-dir")
-            if isinstance(package_dir_map, dict) and package_dir_map:
-                first_value = next(iter(package_dir_map.values()))
-                if isinstance(first_value, str):
-                    pkg_dir_candidates.append(first_value)
-                else:
-                    logger.warning("'tool.setuptools.package-dir' values should be strings; skipping.")
-
-            if len(set(pkg_dir_candidates)) > 1:
-                raise ValueError(
-                    f"Package directory from toml are not the same: {pkg_dir_candidates}. "
-                    f"'tool.setuptools.packages.find.where' and 'tool.setuptools.package-dir' "
-                    f"must point at the same directory. Fix {project_dir / 'pyproject.toml'}, "
-                    f"or pass --package-dir to override both."
-                )
-            elif len(pkg_dir_candidates) == 0:
-                logger.warning(f"No entry point find, use the default directory: {package_dir}")
-            else:
-                package_dir = project_dir / pkg_dir_candidates[0]
-
-        if not package_dir.exists():
-            raise FileNotFoundError(f"Failed to resolve package directory, directory not found: {package_dir}")
-        return package_dir
-
     @staticmethod
-    def check_cython_packages(package_dir: Path, source_root: Path):
+    def check_cython_packages(scan_dir: Path, source_root: Path):
         # The source root itself is not part of the module name.
         checked = {source_root}
-        for source in package_dir.rglob("*.py"):
+        for source in scan_dir.rglob("*.py"):
             directory = source.parent
             while directory not in checked:
                 init = directory / "__init__.py"

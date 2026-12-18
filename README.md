@@ -52,10 +52,9 @@ my-package/                         my-package/
 └── README.md
 ```
 
-With the src layout, point setuptools at it in pyproject.toml (`package-dir = {"" = "src"}` and
-`packages.find.where = ["src"]`, see [Configuration](#configuration)). With the flat layout no
-extra configuration is needed — the package directory is found by the project name
-(`my-package` → `my_package/`); if the package is named differently, pass `--package-dir`.
+For a src layout, declare `where = ["src"]` under `[tool.setuptools.packages.find]` in
+`pyproject.toml` (see [Source Root](#source-root)). Without a configured source root,
+`pkg-deploy` expects a flat package matching the project name (`my-package` → `my_package/`).
 
 #### Running the Deployment
 
@@ -135,52 +134,34 @@ replace = '__version__ = "{new_version}"'
 For the flat layout, drop the two `[tool.setuptools*]` tables (setuptools finds the package on
 its own) and use `filename = "your_package/__init__.py"` in the bumpversion entry.
 
-### Package Directory Resolution
+### Source Root
 
-`pkg-deploy` automatically resolves the package directory using the following priority:
-
-1. **Explicit --package-dir**: Relative and absolute paths inside `--project-dir` are mapped to the same paths in the snapshot.
-2. **pyproject.toml Configuration**: Automatically parsed from setuptools configuration:
-   - `tool.setuptools.packages.find.where` - source directory location
-   - `tool.setuptools.package-dir` - package directory mapping
-3. **Default Fallback**: Uses `project_dir/package_name` based on the project name
-
-An explicit list such as `packages = ["demo", "demo.sub"]` names packages, not directories.
-In that case, `pkg-deploy` uses `package-dir` or the default fallback to locate the sources.
-
-Example configurations in `pyproject.toml`:
+`pkg-deploy` reads the source root from the committed `pyproject.toml`. Use either setting
+below, or both if they refer to the same directory:
 
 ```toml
-# Standard src layout
 [tool.setuptools]
 package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-# Package under a nested container directory (custom/path/my_package/)
-[tool.setuptools]
-package-dir = {"" = "custom/path"}
-
-[tool.setuptools.packages.find]
-where = ["custom/path"]
 ```
 
-Mapping a package *name* to a differently named directory (`package-dir = {"my_package" =
-"custom/path"}`) works for standard builds, where setuptools handles it, but not with `--cython`:
-the compiled module names are derived from the directory names and would not match.
+The root is relative to the project directory, not the directory you run the command from.
+For `lib/demo/module.py`, set `where = ["lib"]`. Point to the directory containing the
+packages, not to `lib/demo/`. Only one source root is supported, and it must exist inside
+the project. An explicit list such as `packages = ["demo", "demo.sub"]` names packages,
+not a source root.
 
-The same rules apply to `--package-dir` and `pyproject.toml`. A directory containing
-`__init__.py` is a package, so its parent is the source root. The default flat package
-(`<project-dir>/<package_name>`) is treated as a package even if its `__init__.py` is missing.
-Other directories are source roots. For example, `--package-dir lib` and `where = ["lib"]`
-both accept `lib/demo/__init__.py` without requiring `lib/__init__.py`.
+If neither setting supplies a source root, it defaults to `.`. For this flat layout,
+`[project].name = "my-package"` requires a directory named `my_package/` next to
+`pyproject.toml`. If it is missing, deployment stops before asking for credentials or
+updating the version. The tool does not guess a `src/` layout.
 
 With `--cython` (`-c`), every package directory on the path to a `.py` file must contain
 `__init__.py`. For example, `src/demo/sub/module.py` requires `demo/__init__.py` and
 `demo/sub/__init__.py`, but not `src/__init__.py`. The check runs before the version bump.
 
-> **⚠️ Important**: When package directory is configured in multiple places within `pyproject.toml` (such as both `tool.setuptools.packages.find.where` and `tool.setuptools.package-dir`), all configurations must point to the same directory. If they differ, `pkg-deploy` will raise a `ValueError` with the message "Package directory from toml are not the same".
 
 ### .pypirc Configuration
 
@@ -361,9 +342,6 @@ pkg-deploy --repository-name pypi --cython --cibuildwheel --dry-run
 # Custom project directory
 pkg-deploy --project-dir /path/to/project --repository-name pypi
 
-# Custom package directory
-pkg-deploy --package-dir /path/to/package --repository-name pypi
-
 # Publish without writing the version to the working tree or recording it in Git
 pkg-deploy --repository-name pypi --new-version 1.2.3 --discard-version-bump
 
@@ -382,7 +360,6 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 ### Arguments
 
 - `--project-dir`: Project directory (default: current directory)
-- `--package-dir`: Package directory path (default: auto-resolved from pyproject.toml or project name)
 - `--version-type, -vt`: Version bump type: patch, minor, major, alpha, beta, or rc
 - `--new-version, -v`: Specify exact version number (overrides version-type). Must match `MAJOR.MINOR.PATCH` with an optional `aN` / `bN` / `rcN` suffix — `1.2`, `1.2.3.post1` and `1.2.3dev1` are rejected
 - `--cython, -c`: Enable Cython compilation for performance
@@ -468,12 +445,12 @@ ValueError: Source leak detected in built wheel(s) - refusing to upload.
 Solution: The listed files should have been compiled but were not. Check that every directory
 holding those modules has an `__init__.py`.
 
-**Contradictory Package Directory**
-```
-ValueError: Package directory from toml are not the same: ['src', 'lib']
-```
-Solution: Make `tool.setuptools.packages.find.where` and `tool.setuptools.package-dir` point at
-the same directory, or pass `--package-dir` to override both.
+**Missing or conflicting source root**
+
+Check the [source root](#source-root) in `pyproject.toml`. If the package is in `src/`,
+set `where = ["src"]` under `[tool.setuptools.packages.find]`. If you also set
+`package-dir = {"" = "src"}`, the two paths must agree. Commit both the configuration
+and the sources: the build only sees files in `HEAD`.
 
 **Build Failures**
 ```

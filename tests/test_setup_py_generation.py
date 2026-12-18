@@ -34,7 +34,6 @@ def _config(tmp_path: Path) -> DeployConfig:
     return DeployConfig(
         package_name="demo",
         project_dir=tmp_path,
-        package_dir=tmp_path / "src" / "demo",
         source_root="src",
         pyproject_path=tmp_path / "pyproject.toml",
         version_type="patch",
@@ -147,9 +146,10 @@ def test_setup_runs_twice_without_reprocessing_sources(tmp_path, monkeypatch, mi
     config = _config(tmp_path)
     config.use_minifier = minify
     config.pyproject_path.write_text(PYPROJECT)
-    init = config.package_dir / "__init__.py"
-    module = config.package_dir / "module.py"
-    loose = tmp_path / "src" / "helper.py"
+    root = config.project_dir / config.source_root
+    init = root / "demo" / "__init__.py"
+    module = root / "demo" / "module.py"
+    loose = root / "helper.py"
     source = "# comment\nvalue = 42\n"
     for path in (init, module, loose):
         path.write_text(source)

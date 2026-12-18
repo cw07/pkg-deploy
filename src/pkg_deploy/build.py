@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 class DeployConfig:
     package_name: str
     project_dir: Path
-    package_dir: Path
     source_root: str
     pyproject_path: Path
     version_type: str
@@ -39,21 +38,39 @@ class DeployConfig:
     cibuildwheel_versions: Optional[List[str]] = None
 
 
-def resolve_source_root(project_dir: Path, package_dir: Path, flat_package: Path) -> str:
-    """The directory whose children are the top-level packages, as a POSIX path
-    relative to project_dir - what find_packages() and package_dir need.
+def resolve_source_root(project_dir: Path, toml_config: TOMLDocument) -> str:
+    """Resolve the single source root from the project's setuptools configuration."""
+    setuptools = toml_config.get("tool", {}).get("setuptools", {})
+    packages = setuptools.get("packages", {})
+    # An explicit packages list contains import names, not source directories.
+    where = packages.get("find", {}).get("where", []) if isinstance(packages, dict) else []
+    mapping = setuptools.get("package-dir", {})
+    if not isinstance(where, list) or not isinstance(mapping, dict):
+        raise ValueError("Invalid pyproject.toml: packages.find.where must be a list and package-dir a table.")
 
-    The default flat package is still a package if its __init__.py is
-    missing, so Cython validation can report that missing file.
-    """
-    try:
-        rel = package_dir.resolve().relative_to(project_dir.resolve())
-    except ValueError:
+    paths = list(where)
+    if "" in mapping:
+        paths.append(mapping[""])
+    if not all(isinstance(path, str) and path for path in paths):
+        raise ValueError("Invalid pyproject.toml: source roots must be non-empty directory names.")
+
+    roots = {(project_dir / path).resolve() for path in paths}
+    if len(roots) > 1:
         raise ValueError(
-            f"Package directory {package_dir} must be inside the project directory {project_dir}"
-        ) from None
-    is_package = package_dir == flat_package or (package_dir / "__init__.py").is_file()
-    return rel.parent.as_posix() if is_package else rel.as_posix()
+            f"Conflicting source roots in pyproject.toml: packages.find.where = {where}, "
+            f"package-dir = {mapping}. All configured paths must point to the same source root."
+        )
+
+    root = next(iter(roots), project_dir)
+    if not root.is_relative_to(project_dir):
+        raise ValueError(f"Source root '{root}' in pyproject.toml must be inside the project directory.")
+    relative = root.relative_to(project_dir).as_posix()
+    if not root.is_dir():
+        raise FileNotFoundError(
+            f"Source root '{relative}' configured in pyproject.toml is not a directory in HEAD. "
+            "Check packages.find.where and package-dir, and commit the source files before building."
+        )
+    return relative
 
 
 class BuildStrategy(ABC):

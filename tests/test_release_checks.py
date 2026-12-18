@@ -36,18 +36,46 @@ def test_explicit_package_list_resolves_directory(tmp_path, source_dir):
     )
     with patch.object(PackageDeploy, "check_require_package"):
         config, _ = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]).load_project(tmp_path)
-    assert config.package_dir == (root if source_dir else root / "demo")
+    assert config.source_root == (source_dir or ".")
 
 
-@pytest.mark.parametrize("absolute", [False, True])
-def test_package_dir_from_parent_directory(project, absolute):
+def test_package_dir_cli_option_is_rejected():
+    with pytest.raises(SystemExit) as error:
+        PackageDeploy(["--package-dir", "src", "-rn", "pypi"])
+    assert error.value.code == 2
+
+
+def test_unconfigured_project_does_not_guess_src_layout(tmp_path):
+    (tmp_path / "src/demo_pkg").mkdir(parents=True)
+    (tmp_path / "src/demo_pkg/__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo-pkg'\nversion = '1.0.0'\n")
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi"])
+    with (
+        patch.object(PackageDeploy, "check_require_package"),
+        patch.object(deploy, "get_twine_upload_info") as credentials,
+        patch.object(VersionManager, "bump_version") as bump,
+        pytest.raises(FileNotFoundError) as error,
+    ):
+        deploy.load_project(tmp_path)
+    for hint in ("demo-pkg", "demo_pkg/", "pyproject.toml", "default source root '.'", 'where = ["src"]'):
+        assert hint in str(error.value)
+    credentials.assert_not_called()
+    bump.assert_not_called()
+
+
+@pytest.mark.parametrize("settings, error", [
+    ("packages.find.where = ['missing']", FileNotFoundError),
+    ("packages.find.where = ['src']\npackage-dir = {'' = 'demo_pkg'}", ValueError),
+    ("package-dir = {'' = '..'}", ValueError),
+])
+def test_invalid_source_root_fails_before_credentials(project, settings, error):
     root = project.args.project_dir
-    src = root / "src"
-    src.mkdir()
-    deploy = PackageDeploy(["--project-dir", root.name, "--package-dir", str(src) if absolute else "src",
-                            "-rn", "pypi", "--dry-run"])
-    config, _ = deploy.load_project(root)
-    assert config.package_dir == src
+    (root / "src").mkdir()
+    path = root / "pyproject.toml"
+    path.write_text(path.read_text() + f"[tool.setuptools]\n{settings}\n")
+    with patch.object(project, "get_twine_upload_info") as credentials, pytest.raises(error):
+        project.load_project(root)
+    credentials.assert_not_called()
 
 
 @pytest.mark.parametrize("content", ["from Cython.Build import cythonize", "from setuptools import setup"])
@@ -96,11 +124,8 @@ def test_cython_requires_package_inits_before_release(tmp_path, caplog, missing)
     bump.assert_not_called()
 
 
-@pytest.mark.parametrize("root, package_dir", [
-    ("src", None), ("lib", None), ("lib", "lib"), ("lib", "lib/demo"),
-    ("custom/path", None), ("custom/path", "custom/path"),
-])
-def test_cython_skips_source_root_and_data_directories(tmp_path, root, package_dir):
+@pytest.mark.parametrize("root", ["src", "lib", "custom/path"])
+def test_cython_skips_source_root_and_data_directories(tmp_path, root):
     src = tmp_path / root
     (src / "demo/data").mkdir(parents=True)
     (src / "helper.py").touch()
@@ -109,26 +134,24 @@ def test_cython_skips_source_root_and_data_directories(tmp_path, root, package_d
     (src / "demo/data/file.yaml").touch()
     (tmp_path / "pyproject.toml").write_text(
         "[project]\nname = 'demo'\nversion = '1.0.0'\n"
-        + (f"[tool.setuptools.packages.find]\nwhere = ['{root}']\n" if package_dir is None else "")
+        f"[tool.setuptools.packages.find]\nwhere = ['{root}']\n"
     )
     args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
-    if package_dir:
-        args.extend(["--package-dir", package_dir])
     with patch.object(PackageDeploy, "check_require_package"):
         config, _ = PackageDeploy([*args, "-c", "-m", "-cbw", "3.12"]).load_project(tmp_path)
     assert config.source_root == root
-    assert config.package_dir == tmp_path / (package_dir or root)
 
 
-@pytest.mark.parametrize("root, package_dir", [("", None), ("", "demo"), ("lib", "lib")])
-def test_package_without_init_only_fails_for_cython(tmp_path, caplog, root, package_dir):
+@pytest.mark.parametrize("root", ["", "lib"])
+def test_package_without_init_only_fails_for_cython(tmp_path, caplog, root):
     package = tmp_path / root / "demo"
     package.mkdir(parents=True)
     (package / "module.py").touch()
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        + (f"[tool.setuptools.package-dir]\n'' = '{root}'\n" if root else "")
+    )
     args = ["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]
-    if package_dir:
-        args.extend(["--package-dir", package_dir])
     with patch.object(PackageDeploy, "check_require_package"):
         PackageDeploy(args).load_project(tmp_path)
         with pytest.raises(SystemExit):
