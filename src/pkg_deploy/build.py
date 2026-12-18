@@ -5,7 +5,7 @@ import logging
 import textwrap
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from tomlkit.toml_document import TOMLDocument
@@ -35,6 +35,7 @@ class DeployConfig:
     password: Optional[str] = None
     dry_run: bool = False
     keep_dist: bool = False
+    cibuildwheel_versions: Optional[List[str]] = None
 
 
 def resolve_source_root(project_dir: Path, package_dir: Path) -> str:
@@ -55,6 +56,15 @@ def resolve_source_root(project_dir: Path, package_dir: Path) -> str:
 
 
 class BuildStrategy(ABC):
+
+    @staticmethod
+    def build_env(config: DeployConfig):
+        env = os.environ.copy()
+        if config.cibuildwheel_versions:
+            env["CIBW_BUILD"] = " ".join(
+                f"cp{version.replace('.', '')}-*" for version in config.cibuildwheel_versions
+            )
+        return env
 
     @staticmethod
     def build_cmd(config: DeployConfig):
@@ -82,6 +92,7 @@ class StandardBuildStrategy(BuildStrategy):
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env=self.build_env(config),
             cwd=config.project_dir
         )
         if result.returncode != 0:
@@ -98,7 +109,7 @@ class CythonBuildStrategy(BuildStrategy):
             self.create_setup_py_for_cython(config, toml_config)
             cmd = self.build_cmd(config=config)
             logger.info(f"Running Cython build: {' '.join(cmd)}")
-            env = os.environ.copy()
+            env = self.build_env(config)
             env['CYTHONIZE'] = '1'
             env['PYTHONIOENCODING'] = 'utf-8'
             env['PYTHONUTF8'] = '1'

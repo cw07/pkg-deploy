@@ -197,6 +197,12 @@ def save_config(config, pyproject_path: Path):
         f.write(tomlkit.dumps(config))
 
 
+def validate_python_version_arg(value: str) -> str:
+    if not re.fullmatch(r"3\.[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError(f"Expected a Python version like 3.12, got {value!r}")
+    return value
+
+
 def validate_version_arg(value: str) -> str:
     """
     Custom argparse validator that checks if a version string conforms to SemVer.

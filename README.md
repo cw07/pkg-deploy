@@ -257,8 +257,9 @@ field and does not control it.
 
 ### Multiple Python Version Builds with cibuildwheel
 
-`pkg-deploy` can hand the build to `cibuildwheel`, which produces one wheel per Python version
-listed in your `[tool.cibuildwheel]` configuration in a single run.
+Pass CPython versions after `--cibuildwheel` or `-cbw` to build them in one run.
+For example, `-cbw 3.12 3.13` sets `CIBW_BUILD="cp312-* cp313-*"` for the build process
+without overriding the architecture settings. Without versions, cibuildwheel uses its existing configuration.
 
 cibuildwheel builds for the operating system it is running on: on Linux it produces manylinux
 wheels (inside Docker), on macOS macOS wheels, on Windows Windows wheels. To cover several
@@ -299,6 +300,9 @@ before-build = "pip install Cython"
 #### Usage Examples
 
 ```bash
+# Build for CPython 3.12 and 3.13 without publishing
+pkg-deploy -rn pypi -c -m -cbw 3.12 3.13 --dry-run --keep-dist
+
 # Cython build for every configured Python version
 pkg-deploy --repository-name pypi --version-type patch --cython --cibuildwheel
 
@@ -346,7 +350,7 @@ pkg-deploy --repository-name pypi --dry-run --keep-dist
 - `--new-version, -v`: Specify exact version number (overrides version-type). Must match `MAJOR.MINOR.PATCH` with an optional `aN` / `bN` / `rcN` suffix — `1.2`, `1.2.3.post1` and `1.2.3dev1` are rejected
 - `--cython, -c`: Enable Cython compilation for performance
 - `--minify, -m`: Minify the code before compilation to reduce its size. Must be used together with `--cython`
-- `--cibuildwheel`: Build with cibuildwheel — one wheel per configured Python version, for the platform you run it on (requires Docker on Linux)
+- `--cibuildwheel, -cbw [X.Y ...]`: Build for the specified CPython versions, or use the existing cibuildwheel configuration (requires Docker on Linux)
 - `--repository-name, -rn`: Section name in `~/.pypirc` to take the URL and credentials from. `pypi` is special: it needs no section (URL is implied, token is prompted for if not stored)
 - `--repository-url, -ru`: Repository upload URL (prompts for username/password if not in .pypirc)
 - `--username, -u`: Authentication username (optional if configured in .pypirc)

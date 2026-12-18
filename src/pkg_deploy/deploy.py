@@ -11,7 +11,9 @@ from tomlkit import TOMLDocument
 from .upload import Upload, TwineUpload
 from .version_managment import VersionManager
 from .build import DeployConfig, CythonBuildStrategy, StandardBuildStrategy, resolve_source_root
-from .utils import get_pypirc_info, get_credentials, is_uv_venv, validate_version_arg, load_config
+from .utils import (
+    get_pypirc_info, get_credentials, is_uv_venv, load_config, validate_python_version_arg, validate_version_arg,
+)
 
 
 logging.basicConfig(
@@ -82,10 +84,10 @@ def parse_args(args):
     )
 
     parser.add_argument(
-        "--cibuildwheel",
-        action="store_true",
-        help="Build with cibuildwheel: one wheel per configured Python version, for this platform "
-             "only (needs Docker on Linux)"
+        "--cibuildwheel", "-cbw",
+        nargs="*", metavar="X.Y", type=validate_python_version_arg,
+        help="Build with cibuildwheel. Specify CPython versions (e.g. -cbw 3.12 3.13) "
+             "or omit versions to use the existing cibuildwheel configuration."
     )
 
     parser.add_argument(
@@ -190,7 +192,8 @@ class PackageDeploy:
             version_type=self.args.version_type,
             new_version=self.args.new_version,
             use_cython=self.args.cython,
-            use_cibuildwheel=self.args.cibuildwheel,
+            use_cibuildwheel=self.args.cibuildwheel is not None,
+            cibuildwheel_versions=self.args.cibuildwheel,
             use_minifier=self.args.minify,
             is_uv_venv=is_uv_venv(),
             repository_name=self.args.repository_name,
