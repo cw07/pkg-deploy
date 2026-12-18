@@ -164,6 +164,9 @@ where = ["."]
 include = ["other", "other.*"]
 ```
 
+In both layouts, every name in an explicit `packages` list must be found in HEAD.
+An individual `include` pattern may match nothing as long as the selection finds at least one package.
+
 Only when neither `packages` nor `include` is specified does `pkg-deploy` look for
 `my_package/` next to `pyproject.toml` for a project named `my-package`. An explicit
 selection that matches no packages fails without falling back to the project name.

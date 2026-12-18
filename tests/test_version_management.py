@@ -1,7 +1,6 @@
-from pathlib import Path
-
 import pytest
 import tomlkit
+from pathlib import Path
 
 from pkg_deploy.version_management import VersionManager
 

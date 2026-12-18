@@ -1,10 +1,9 @@
+import pytest
 from unittest.mock import patch
 
-import pytest
-
+from pkg_deploy.upload import TwineUpload
 from pkg_deploy.build import StandardBuildStrategy
 from pkg_deploy.deploy import PackageDeploy, parse_args
-from pkg_deploy.upload import TwineUpload
 
 
 @pytest.mark.parametrize("args", [

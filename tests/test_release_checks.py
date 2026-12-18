@@ -1,12 +1,11 @@
+import pytest
 import subprocess
 from unittest.mock import patch
 
-import pytest
-
-from pkg_deploy.build import CythonBuildStrategy, StandardBuildStrategy
-from pkg_deploy.deploy import PackageDeploy
 from pkg_deploy.upload import TwineUpload
+from pkg_deploy.deploy import PackageDeploy
 from pkg_deploy.version_management import VersionManager
+from pkg_deploy.build import CythonBuildStrategy, StandardBuildStrategy
 
 
 @pytest.fixture
@@ -37,6 +36,30 @@ def test_explicit_package_list_resolves_directory(tmp_path, source_dir):
     with patch.object(PackageDeploy, "check_require_package"):
         config, _ = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", "--dry-run"]).load_project(tmp_path)
     assert config.source_root == (source_dir or ".")
+
+
+@pytest.mark.parametrize("source_root", [".", "src"])
+@pytest.mark.parametrize("args", [[], ["-c"]])
+def test_missing_explicit_packages_fail_before_credentials(tmp_path, source_root, args):
+    package = tmp_path / source_root / "demo"
+    (package / "utils").mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "utils/__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        "[tool.setuptools]\npackages = ['demo', 'gone', 'demo.ulits']\n"
+        + ('package-dir = {"" = "src"}\n' if source_root == "src" else "")
+    )
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", *args])
+    with (
+        patch.object(deploy, "check_require_package"),
+        patch.object(deploy, "get_twine_upload_info", return_value=(None, None, None)) as credentials,
+        pytest.raises(ValueError) as error,
+    ):
+        deploy.load_project(tmp_path)
+    assert "pyproject.toml" in str(error.value)
+    assert "demo.ulits, gone" in str(error.value)
+    credentials.assert_not_called()
 
 
 def test_package_dir_cli_option_is_rejected():
@@ -125,7 +148,7 @@ def test_flat_cython_only_builds_project_package(project, explicit_root):
 @pytest.mark.parametrize("cython", [False, True])
 @pytest.mark.parametrize("settings, expected", [
     ("packages = ['other']", ["other"]),
-    ("packages.find.include = ['other', 'other.*']\npackages.find.exclude = ['other.skip']",
+    ("packages.find.include = ['other', 'other.*', 'missing.*']\npackages.find.exclude = ['other.skip']",
      ["other", "other.sub"]),
 ])
 def test_flat_explicit_packages_override_project_name(tmp_path, cython, settings, expected):

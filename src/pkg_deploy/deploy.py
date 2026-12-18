@@ -5,11 +5,11 @@ import zipfile
 import logging
 import argparse
 import subprocess
-from collections.abc import Iterable
 from pathlib import Path
+from tomlkit import TOMLDocument
+from collections.abc import Iterable
 from tempfile import TemporaryDirectory
 from setuptools import find_namespace_packages, find_packages
-from tomlkit import TOMLDocument
 
 from .upload import Upload, TwineUpload
 from .version_management import VersionManager
@@ -200,6 +200,14 @@ class PackageDeploy:
         # Namespace discovery also returns empty and data-only directories.
         if namespaces:
             packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
+        if isinstance(settings, list):
+            missing = sorted(set(settings) - set(packages))
+            if missing:
+                raise ValueError(
+                    f"Packages declared in pyproject.toml but not found under source root "
+                    f"'{source_root}' in HEAD: {', '.join(missing)}. "
+                    "Check [tool.setuptools].packages for typos and commit the package files to Git."
+                )
         if self.args.cython:
             sources = (p for name in packages for p in root.joinpath(*name.split(".")).glob("*.py"))
             self.check_cython_packages(sources, root)

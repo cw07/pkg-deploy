@@ -1,7 +1,6 @@
 import logging
 from pathlib import Path
 from typing import Optional
-
 from tomlkit import TOMLDocument
 
 from .utils import parse_prerelease, load_config, save_config

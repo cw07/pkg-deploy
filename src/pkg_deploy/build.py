@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import List, Optional
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
-from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+from packaging.requirements import Requirement
 from tomlkit.toml_document import TOMLDocument
 
 from .utils import save_config

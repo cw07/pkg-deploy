@@ -3,15 +3,14 @@ what that file must carry so a field added to pyproject cannot be silently
 dropped from the wheel metadata."""
 import ast
 import runpy
+import pytest
+import tomlkit
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-import tomlkit
-
-from pkg_deploy.build import CythonBuildStrategy, DeployConfig
 from pkg_deploy.utils import load_config
 from pkg_deploy.version_management import VersionManager
+from pkg_deploy.build import CythonBuildStrategy, DeployConfig
 
 PYPROJECT = """
 [project]

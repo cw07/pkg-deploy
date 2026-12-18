@@ -4,12 +4,11 @@ import logging
 import subprocess
 from pathlib import Path
 from abc import ABC, abstractmethod
-
-from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 from packaging.version import Version
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 
-from .build import DeployConfig
 from .utils import load_config
+from .build import DeployConfig
 
 
 logger = logging.getLogger(__name__)

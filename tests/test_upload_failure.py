@@ -1,13 +1,12 @@
 import shutil
-import subprocess
+import pytest
 import zipfile
+import subprocess
 from unittest.mock import patch
 
-import pytest
-
-from pkg_deploy.build import StandardBuildStrategy
-from pkg_deploy.deploy import PackageDeploy, main
 from pkg_deploy.upload import TwineUpload
+from pkg_deploy.deploy import PackageDeploy, main
+from pkg_deploy.build import StandardBuildStrategy
 
 
 WHEELS = ["demo-1.0.1-cp312-cp312-win_amd64.whl", "demo-1.0.1-cp313-cp313-win_amd64.whl"]

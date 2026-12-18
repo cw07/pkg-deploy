@@ -1,6 +1,5 @@
-import subprocess
-
 import pytest
+import subprocess
 
 from pkg_deploy.deploy import PackageDeploy
 

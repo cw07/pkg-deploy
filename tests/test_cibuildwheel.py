@@ -1,14 +1,13 @@
 import os
-import subprocess
 import sys
+import pytest
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-
 from pkg_deploy.build import BuildStrategy
-from pkg_deploy.deploy import PackageDeploy, main, parse_args
 from pkg_deploy.version_management import VersionManager
+from pkg_deploy.deploy import PackageDeploy, main, parse_args
 
 
 @pytest.mark.parametrize("args, enabled, build", [
