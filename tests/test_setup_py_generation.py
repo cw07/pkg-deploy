@@ -35,6 +35,7 @@ def _config(tmp_path: Path) -> DeployConfig:
         package_name="demo",
         project_dir=tmp_path,
         source_root="src",
+        packages=["demo"],
         pyproject_path=tmp_path / "pyproject.toml",
         version_type="patch",
         new_version="1.2.3",

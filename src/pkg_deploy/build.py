@@ -3,7 +3,6 @@ import sys
 import logging
 import textwrap
 import subprocess
-from glob import iglob
 from pathlib import Path
 from typing import List, Optional
 from dataclasses import dataclass
@@ -23,6 +22,7 @@ class DeployConfig:
     package_name: str
     project_dir: Path
     source_root: str
+    packages: list[str]
     pyproject_path: Path
     version_type: str
     new_version: str
@@ -225,6 +225,10 @@ class CythonBuildStrategy(BuildStrategy):
             if canonicalize_name(Requirement(dep).name) not in existing:
                 requires.append(dep)
         build_system['build-backend'] = 'setuptools.build_meta'
+        # A TOML find directive overrides the package list in generated setup.py.
+        setuptools = toml_config.get("tool", {}).get("setuptools", {})
+        if config.source_root == "." and "packages" in setuptools and not (config.project_dir / "setup.py").exists():
+            setuptools["packages"] = config.packages
         save_config(toml_config, config.pyproject_path)
 
     @staticmethod
@@ -295,16 +299,12 @@ class CythonBuildStrategy(BuildStrategy):
         optional = project.get("optional-dependencies")
         extras_require = optional.unwrap() if optional else {}
 
-        from setuptools import find_packages
-
         root = config.project_dir / config.source_root
-        packages = find_packages(where=str(root))
-        # Only compile files under discovered packages, not loose modules or setup.py.
         py_files = [
-            (Path(config.source_root) / filename).as_posix()
-            for top in sorted({p.split(".")[0] for p in packages})
-            for filename in iglob(f"{top}/**/*.py", root_dir=root, recursive=True)
-            if not filename.endswith("__init__.py")
+            path.relative_to(config.project_dir).as_posix()
+            for package in config.packages
+            for path in root.joinpath(*package.split(".")).glob("*.py")
+            if path.name != "__init__.py"
         ]
         directives = {"language_level": "3"}
         if config.use_minifier:
@@ -353,7 +353,7 @@ class CythonBuildStrategy(BuildStrategy):
             entry_points={{
                 'console_scripts': {entry_points}
             }},
-            packages={packages!r},
+            packages={config.packages!r},
             package_dir={{"": "{config.source_root}"}},
             include_package_data=True,
             exclude_package_data={{

@@ -7,6 +7,7 @@ import argparse
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from setuptools import find_namespace_packages, find_packages
 from tomlkit import TOMLDocument
 
 from .upload import Upload, TwineUpload
@@ -171,7 +172,8 @@ class PackageDeploy:
         self.check_require_package(self.args.cython)
         package_name = toml_config["project"]["name"]
         source_root = resolve_source_root(project_dir, toml_config)
-        scan_dir = project_dir / source_root
+        root = project_dir / source_root
+        scan_dir = root
         if source_root == ".":
             scan_dir = project_dir / package_name.replace("-", "_")
             if scan_dir.parent != project_dir or not scan_dir.is_dir():
@@ -182,7 +184,28 @@ class PackageDeploy:
                     "and commit the change."
                 )
         if self.args.cython:
-            self.check_cython_packages(scan_dir, project_dir / source_root)
+            self.check_cython_packages(scan_dir, root)
+
+        settings = toml_config.get("tool", {}).get("setuptools", {}).get("packages", {})
+        find = settings.get("find", {}) if isinstance(settings, dict) else {}
+        namespaces = not self.args.cython and find.get("namespaces", True)
+        finder = find_namespace_packages if namespaces else find_packages
+        packages = finder(
+            where=str(root),
+            include=settings if isinstance(settings, list) else find.get("include", ["*"]),
+            exclude=find.get("exclude", []),
+        )
+        if source_root == ".":
+            packages = [name for name in packages if name.split(".")[0] == scan_dir.name]
+        # Namespace discovery also returns empty and data-only directories.
+        if namespaces:
+            packages = [name for name in packages if any(root.joinpath(*name.split(".")).glob("*.py"))]
+        if not packages:
+            raise ValueError(
+                f"No Python packages found under source root '{source_root}' in HEAD for '{package_name}'. "
+                "Check packages.find.where and package-dir in pyproject.toml, "
+                "and commit the package files to Git."
+            )
 
         if self.args.dry_run:
             url, username, password = self.args.repository_url, None, None
@@ -193,6 +216,7 @@ class PackageDeploy:
             package_name=package_name,
             project_dir=project_dir,
             source_root=source_root,
+            packages=packages,
             pyproject_path=pyproject_path,
             version_type=self.args.version_type,
             new_version=self.args.new_version,
@@ -218,15 +242,7 @@ class PackageDeploy:
         )
         project.mkdir()
         with tarfile.open(archive) as source:
-            if hasattr(tarfile, "data_filter"):
-                source.extractall(project, filter="data")
-            else:
-                # Python 3.11 before extraction filters: only allow ordinary files inside the snapshot.
-                for member in source:
-                    target = (project / member.name).resolve()
-                    if not target.is_relative_to(project) or not (member.isfile() or member.isdir()):
-                        raise ValueError(f"Unsupported Git archive entry: {member.name}")
-                source.extractall(project)
+            source.extractall(project, filter="data")
         # Even tracked build artifacts must not be mistaken for this run's output.
         for name in ("build", "dist"):
             path = project / name

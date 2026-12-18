@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pkg_deploy.build import StandardBuildStrategy
+from pkg_deploy.build import CythonBuildStrategy, StandardBuildStrategy
 from pkg_deploy.deploy import PackageDeploy
 from pkg_deploy.upload import TwineUpload
 from pkg_deploy.version_management import VersionManager
@@ -76,6 +76,50 @@ def test_invalid_source_root_fails_before_credentials(project, settings, error):
     with patch.object(project, "get_twine_upload_info") as credentials, pytest.raises(error):
         project.load_project(root)
     credentials.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [[], ["-c"]])
+@pytest.mark.parametrize("source_root", ["src", "."])
+def test_no_packages_fails_before_credentials(tmp_path, args, source_root):
+    scan_dir = tmp_path / ("demo" if source_root == "." else source_root)
+    scan_dir.mkdir()
+    (scan_dir / "README.txt").touch()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'demo'\nversion = '1.0.0'\n"
+        + ("[tool.setuptools.packages.find]\nwhere = ['src']\n" if source_root == "src" else "")
+    )
+    deploy = PackageDeploy(["--project-dir", str(tmp_path), "-rn", "pypi", *args])
+    with (
+        patch.object(deploy, "check_require_package"),
+        patch.object(deploy, "get_twine_upload_info") as credentials,
+        pytest.raises(ValueError, match="No Python packages found") as error,
+    ):
+        deploy.load_project(tmp_path)
+    assert f"source root '{source_root}'" in str(error.value)
+    assert "pyproject.toml" in str(error.value)
+    credentials.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit_root", [False, True])
+def test_flat_cython_only_builds_project_package(project, explicit_root):
+    root = project.args.project_dir
+    for name in ("demo_pkg/sub", "tests", "demo_pkg_other"):
+        (root / name).mkdir()
+        (root / name / "__init__.py").touch()
+        (root / name / "module.py").touch()
+    if explicit_root:
+        path = root / "pyproject.toml"
+        path.write_text(path.read_text() + "[tool.setuptools.packages.find]\nwhere = ['.']\n")
+    project.args.cython = True
+    config, doc = project.load_project(root)
+    assert config.packages == ["demo_pkg", "demo_pkg.sub"]
+    CythonBuildStrategy.prepare_pyproject_for_cython_build(config, doc)
+    if explicit_root:
+        assert doc["tool"]["setuptools"]["packages"] == config.packages
+    files = CythonBuildStrategy.create_setup_py_for_cython(config, doc)
+    assert files == ["demo_pkg/sub/module.py"]
 
 
 @pytest.mark.parametrize("content", ["from Cython.Build import cythonize", "from setuptools import setup"])

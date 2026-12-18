@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "pkg-deploy"
 version = "1.1.4"
 description = "Modern Python Package Deployment Tool"
-requires-python = ">=3.11"
+requires-python = ">=3.11.4"
 authors = [
     { name = "cw", email = "cw.devworks@gmail.com"},
 ]

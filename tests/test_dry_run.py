@@ -21,6 +21,7 @@ def test_requires_exactly_one_repository(args):
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     (tmp_path / "demo").mkdir()
+    (tmp_path / "demo/__init__.py").touch()
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\nversion = '1.0.0'\n")
     monkeypatch.setattr(PackageDeploy, "check_require_package", lambda self, cython: None)
     return ["--project-dir", str(tmp_path), "--skip-git-status-check"]

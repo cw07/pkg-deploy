@@ -22,7 +22,7 @@ Modern Python Package Deployment Tool
 
 ### Requirements
 
-- Python 3.11 or newer to run `pkg-deploy`
+- Python 3.11.4 or newer to run `pkg-deploy`
 - Git on `PATH` and a project committed to `HEAD` (also required for dry runs)
 - Docker, only for `--cibuildwheel` on Linux
 
@@ -158,9 +158,16 @@ If neither setting supplies a source root, it defaults to `.`. For this flat lay
 `pyproject.toml`. If it is missing, deployment stops before asking for credentials or
 updating the version. The tool does not guess a `src/` layout.
 
+Both standard and Cython builds stop before requesting credentials if no Python package
+is found in HEAD. An empty source root, data files alone, or a loose module such as
+`src/helper.py` does not count as a package.
+
 With `--cython` (`-c`), every package directory on the path to a `.py` file must contain
 `__init__.py`. For example, `src/demo/sub/module.py` requires `demo/__init__.py` and
 `demo/sub/__init__.py`, but not `src/__init__.py`. The check runs before the version bump.
+For flat layouts, the generated Cython build includes only the project package and
+its subpackages. Sibling directories such as `tests/` are excluded even if they
+contain `__init__.py`.
 
 
 ### .pypirc Configuration
